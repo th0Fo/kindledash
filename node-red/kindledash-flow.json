@@ -4,7 +4,7 @@
     "type": "tab",
     "label": "KindleDash",
     "disabled": false,
-    "info": "Liefert Werte für das Kindle-Dashboard (Version 2). Liest nur, schreibt nichts an der Anlage."
+    "info": "Liefert Werte für das Kindle-Dashboard (Version 3). Liest nur, schreibt nichts an der Anlage."
   },
   {
     "id": "kd00ein",
@@ -489,7 +489,7 @@
     "type": "function",
     "z": "kd0000000000tab",
     "name": "Werte als JSON",
-    "func": "const schluessel = [\"soc\", \"akkuW\", \"pvW\", \"hausW\", \"netzW\", \"netzQuelle\", \"zustand\", \"minSoc\", \"sollW\", \"maxW\"];\nconst out = { kindledash: 2, zeit: Date.now() };\nlet neuste = 0;\nfor (const k of schluessel) {\n    const v = flow.get('kd_' + k);\n    if (v && v.w !== null && v.w !== undefined) { out[k] = v.w; neuste = Math.max(neuste, v.t); }\n}\n// 240 heißt: kein Netz am AC-Eingang (Wechselrichterbetrieb)\nif (out.netzQuelle !== undefined) { out.netz = out.netzQuelle === 240 ? 'aus' : 'ein'; }\nout.netzSeit = flow.get('kd_netzSeit') || null;\nout.alter = neuste ? Math.round((Date.now() - neuste) / 1000) : null;\n// Stand der Gestufte Abgabe, nur wenn sie läuft\nconst a = global.get('abgabe');\nif (a && a.stufe) { out.stufe = a.stufe; out.stufeW = a.watt; out.stufeSeit = a.seit; out.regelung = a.aktiv; }\nout.verlauf = flow.get('kd_verlauf') || [];\nmsg.payload = out;\nmsg.headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' };\nreturn msg;",
+    "func": "const schluessel = [\"soc\", \"akkuW\", \"pvW\", \"hausW\", \"netzW\", \"netzQuelle\", \"zustand\", \"minSoc\", \"sollW\", \"maxW\"];\nconst out = { kindledash: 3, zeit: Date.now() };\nlet neuste = 0;\nfor (const k of schluessel) {\n    const v = flow.get('kd_' + k);\n    if (v && v.w !== null && v.w !== undefined) { out[k] = v.w; neuste = Math.max(neuste, v.t); }\n}\n// 240 heißt: kein Netz am AC-Eingang (Wechselrichterbetrieb)\nif (out.netzQuelle !== undefined) { out.netz = out.netzQuelle === 240 ? 'aus' : 'ein'; }\nout.netzSeit = flow.get('kd_netzSeit') || null;\nout.alter = neuste ? Math.round((Date.now() - neuste) / 1000) : null;\n// Stand der Gestufte Abgabe, nur wenn sie läuft\nconst a = global.get('abgabe');\nif (a && a.stufe) {\n    out.stufe = a.stufe; out.stufeW = a.watt; out.stufeSeit = a.seit; out.regelung = a.aktiv;\n    // Vorgabe von Hand, ab Gestufte Abgabe Version 2, sonst null\n    out.hand = a.hand === undefined ? null : a.hand; out.handSeit = a.handSeit || null;\n}\nout.verlauf = flow.get('kd_verlauf') || [];\nmsg.payload = out;\nmsg.headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' };\nreturn msg;",
     "outputs": 1,
     "noerr": 0,
     "initialize": "",

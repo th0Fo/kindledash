@@ -8,6 +8,11 @@ einem Stufenwechsel. Die Schwellen stehen als Konstanten K oben im Baustein
 »Stufe wählen«. Seinen Stand legt er im globalen Kontext ab (global 'abgabe'),
 dort liest ihn der Ablauf KindleDash.
 
+Vorgabe von Hand (ab Version 2): GET /kindledash/abgabe?watt=500 setzt eine
+Abgabe, die genau bis zum nächsten Stufenwechsel der Automatik gilt (höchstens
+24 Stunden), ?auto=1 hebt sie auf. Der Kindle schickt das über seinen Dienst.
+Die Obergrenze gilt auch für die Vorgabe.
+
 Wichtig aus dem Betrieb am GX (20.12.2026): Lese-Bausteine (victron-input-*)
 vertragen den Dienst mit /0, Schreib-Bausteine (victron-output-*) nicht. Die
 zeigen dann »disconnected« und schreiben nichts. Darum steht der Dienst beim
@@ -48,9 +53,9 @@ const aktiv = flow.get('st_aktiv') !== false;
 const soc = flow.get('st_soc'), pv = flow.get('st_pv');
 const frisch = v => v && typeof v.w === 'number' && jetzt - v.t < K.datenMaxAlterMin * 60000;
 
-// Solarleistung glätten: Mittel der letzten fünf Minutenwerte
+// Solarleistung glätten: Mittel der letzten fünf Minutenwerte (nur aus dem Minutentakt)
 let reihe = flow.get('st_pvReihe') || [];
-if (frisch(pv)) { reihe.push(pv.w); }
+if (frisch(pv) && msg.topic !== 'hand') { reihe.push(pv.w); }
 reihe = reihe.slice(-5);
 flow.set('st_pvReihe', reihe);
 const pvMittel = reihe.length ? reihe.reduce((a, b) => a + b, 0) / reihe.length : null;
@@ -76,18 +81,51 @@ const sofort = neu === 'fest' || neu === 'ersatz' || stufe === 'fest' || stufe =
 if (neu !== stufe && !sofort && jetzt - seit < K.haltezeitMin * 60000) { neu = stufe; }
 if (neu !== stufe) { flow.set('st_stufe', neu); flow.set('st_seit', jetzt); }
 
-const watt = Math.min(K.obergrenze, (K[neu] && K[neu].watt) || K.ersatzWatt);
-node.status({ fill: neu === 'ersatz' ? 'red' : (neu === 'fest' ? 'grey' : 'green'), shape: 'dot',
-    text: neu + ': ' + watt + ' W (' + grund + ')' });
+// Vorgabe von Hand: gilt genau bis die Automatik die Stufe wechselt, höchstens 24 Stunden,
+// und nur, solange die Regelung an ist
+let hand = flow.get('st_hand');
+if (hand && (!aktiv || neu !== hand.stufe || jetzt - hand.seit > 24 * 3600000)) {
+    flow.set('st_hand', null);
+    hand = null;
+}
+
+const watt = Math.min(K.obergrenze, hand ? hand.watt : ((K[neu] && K[neu].watt) || K.ersatzWatt));
+node.status({ fill: neu === 'ersatz' ? 'red' : (neu === 'fest' ? 'grey' : (hand ? 'yellow' : 'green')), shape: 'dot',
+    text: neu + ': ' + watt + ' W' + (hand ? ' von Hand' : '') + ' (' + grund + ')' });
 
 // Für andere Abläufe (KindleDash) sichtbar machen
-global.set('abgabe', { stufe: neu, watt: watt, seit: flow.get('st_seit') || jetzt, aktiv: aktiv, zeit: jetzt });
+global.set('abgabe', { stufe: neu, watt: watt, seit: flow.get('st_seit') || jetzt, aktiv: aktiv, zeit: jetzt,
+    hand: hand ? hand.watt : null, handSeit: hand ? hand.seit : null });
 
 // Nur schreiben, wenn sich der Sollwert ändert. Das schont den Speicher des GX.
 if (flow.get('st_geschrieben') === -watt) { return null; }
 flow.set('st_geschrieben', -watt);
 msg.payload = -watt;
 return msg;
+"""
+
+
+HAND_SETZEN = r"""// Vorgabe von Hand vom Kindle: ?watt=500 setzt sie, ?auto=1 hebt sie auf.
+// Sie gilt bis zum nächsten Stufenwechsel, das prüft 'Stufe wählen'. Dort gilt auch die Obergrenze.
+const q = msg.req.query || {};
+const antwort = { ok: false };
+if (q.auto !== undefined) {
+    flow.set('st_hand', null);
+    antwort.ok = true; antwort.hand = null;
+} else {
+    const w = Math.round(Number(q.watt));
+    if (flow.get('st_aktiv') === false) { antwort.fehler = 'Regelung aus'; }
+    else if (!(w >= 0 && w <= 2000)) { antwort.fehler = 'watt fehlt oder ist unplausibel'; }
+    else {
+        flow.set('st_hand', { watt: w, stufe: flow.get('st_stufe') || 'normal', seit: Date.now() });
+        antwort.ok = true; antwort.hand = w;
+    }
+}
+msg.payload = antwort;
+msg.statusCode = antwort.ok ? 200 : 400;
+msg.headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+// zweiter Ausgang: sofort neu wählen und schreiben, nicht erst im nächsten Minutentakt
+return [msg, antwort.ok ? { topic: 'hand' } : null];
 """
 
 
@@ -103,7 +141,8 @@ def inject(id_, name, topic, repeat, once, y):
 def knoten():
     k = [{"id": TAB, "type": "tab", "label": "Gestufte Abgabe", "disabled": False,
           "info": "Stellt den Sollwert Netz (ESS) nach Akkustand und Solarleistung. Schreibt nur diesen "
-                  "einen Wert und nur bei einem Stufenwechsel. Werte oben im Baustein 'Stufe wählen' anpassen."}]
+                  "einen Wert und nur bei einem Stufenwechsel. Werte oben im Baustein 'Stufe wählen' anpassen. "
+                  "Eine Vorgabe von Hand vom Kindle gilt bis zum nächsten Stufenwechsel."}]
     for i, (s, pfad, name) in enumerate(EINGAENGE):
         ein, fn = "st%02dein" % i, "st%02dfn" % i
         k.append({
@@ -135,6 +174,14 @@ def knoten():
         {"id": "stdebug", "type": "debug", "z": TAB, "name": "geschriebener Sollwert", "active": True,
          "tosidebar": True, "console": False, "tostatus": False, "complete": "payload", "targetType": "msg",
          "x": 820, "y": 320, "wires": []},
+        # Vorgabe von Hand vom Kindle
+        {"id": "sthandin", "type": "http in", "z": TAB, "name": "GET /kindledash/abgabe", "url": "/kindledash/abgabe",
+         "method": "get", "upload": False, "swaggerDoc": "", "x": 220, "y": 420, "wires": [["sthand"]]},
+        {"id": "sthand", "type": "function", "z": TAB, "name": "Vorgabe von Hand", "func": HAND_SETZEN,
+         "outputs": 2, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 460, "y": 420,
+         "wires": [["sthandout"], ["stregel"]]},
+        {"id": "sthandout", "type": "http response", "z": TAB, "name": "", "statusCode": "", "headers": {},
+         "x": 680, "y": 420, "wires": []},
     ]
     return k
 

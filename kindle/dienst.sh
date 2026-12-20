@@ -50,7 +50,24 @@ schreiben() {
 # Die Dateien stehen auf einer Zugriffszeit von 2020; liest jemand eine, wird ihre
 # Zugriffszeit neuer als die Änderungszeit (relatime auf /var), und das erkennt die
 # Schleife hier jede Sekunde.
-BEFEHLE="pruefen aktualisieren auffrischen licht-aus licht-an"
+BEFEHLE="pruefen aktualisieren auffrischen licht-aus licht-an
+    abgabe-auto abgabe-0 abgabe-100 abgabe-200 abgabe-300 abgabe-400 abgabe-500 abgabe-600"
+
+gx_adresse() {
+    if [ -s $GX_FEST ]; then cat $GX_FEST; elif [ -s $GX_GEFUNDEN ]; then cat $GX_GEFUNDEN; fi
+}
+
+# Steckerbetrieb: Vorgabe von Hand an die Gestufte Abgabe auf dem GX. Sie gilt dort bis zum
+# nächsten Stufenwechsel. Danach gleich frische Werte holen, damit die App sie sofort sieht.
+abgabe_vorgeben() {
+    gx=$(gx_adresse)
+    [ -n "$gx" ] || { log "Abgabe $1: kein GX bekannt"; return; }
+    case "$1" in auto) q="auto=1" ;; *) q="watt=$1" ;; esac
+    a=$(curl -k -s -m 8 "https://$gx:1881/kindledash/abgabe?$q")
+    log "Abgabe $1: $a"
+    sleep 1
+    w=$(holen "$gx") && schreiben true "$gx" "$w"
+}
 
 auffrischen() {
     /mnt/us/libkh/bin/fbink -q -f -s < /dev/null
@@ -89,6 +106,7 @@ befehle_starten() {
                         auffrischen) sleep 1; auffrischen ;;
                         licht-aus) licht aus ;;
                         licht-an) licht an ;;
+                        abgabe-*) abgabe_vorgeben "${b#abgabe-}" ;;
                         pruefen|aktualisieren)
                             # kein zweites Update, solange eins läuft
                             case "$(cat $TMP/update-status.txt 2>/dev/null)" in laeuft*) continue ;; esac

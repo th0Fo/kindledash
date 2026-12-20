@@ -18,12 +18,15 @@ Version 2 (Steckerbetrieb) bringt dazu:
   Die Tagessummen und den Tageswechsel rechnet der Kindle in seiner Ortszeit,
   dann hängt nichts an der Zeitzone von Node-RED. Nach einem Neustart von
   Node-RED fehlt der Verlauf bis dahin, der Kindle zeigt eine Lücke.
+
+Version 3: hand und handSeit, die Vorgabe von Hand aus der Gestuften Abgabe.
+Gesetzt wird sie dort (GET /kindledash/abgabe), dieser Ablauf liest weiter nur.
 """
 import json
 import sys
 
 TAB = "kd0000000000tab"
-VERSION = 2
+VERSION = 3
 
 # Schlüssel, D-Bus-Dienst, Pfad, Typ, Anzeigename, Knotentyp
 EINGAENGE = [
@@ -95,7 +98,11 @@ ANTWORT = (
     "out.alter = neuste ? Math.round((Date.now() - neuste) / 1000) : null;\n"
     "// Stand der Gestufte Abgabe, nur wenn sie läuft\n"
     "const a = global.get('abgabe');\n"
-    "if (a && a.stufe) { out.stufe = a.stufe; out.stufeW = a.watt; out.stufeSeit = a.seit; out.regelung = a.aktiv; }\n"
+    "if (a && a.stufe) {\n"
+    "    out.stufe = a.stufe; out.stufeW = a.watt; out.stufeSeit = a.seit; out.regelung = a.aktiv;\n"
+    "    // Vorgabe von Hand, ab Gestufte Abgabe Version 2, sonst null\n"
+    "    out.hand = a.hand === undefined ? null : a.hand; out.handSeit = a.handSeit || null;\n"
+    "}\n"
     "out.verlauf = flow.get('kd_verlauf') || [];\n"
     "msg.payload = out;\n"
     "msg.headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' };\n"

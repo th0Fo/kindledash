@@ -32,6 +32,7 @@ body.dunkel .legende .jetzt-m { border-left: 2px dashed #ffffff; }
 body.dunkel .legende .abgabe-m { background: #ffffff; }
 body.dunkel .legende .solar-m { background: #919191; }
 body.dunkel .zusatz { color: #c5c5c5; }
+body.dunkel .wahl-einheit { color: #919191; }
 body.dunkel .sv-flaeche { fill: #1b1b1b; stroke: #919191; }
 body.dunkel .sv-achse, body.dunkel .sv-bogen { stroke: #919191; }
 body.dunkel .sv-jetzt, body.dunkel .sv-modul { stroke: #ffffff; }

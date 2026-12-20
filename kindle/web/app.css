@@ -153,6 +153,13 @@ body.quer .tv-kopf b { font-size: 48px; line-height: 56px; }
 #tv-kurve svg { display: block; }
 .zusatz { font-size: 26px; color: #3a3a3a; white-space: nowrap; margin-top: 4px; }
 
+/* Abgabe von Hand */
+.segment.wahl { margin-top: 32px; }
+.segment.wahl div { font-family: "Ember Heavy", "Amazon Ember", "Segoe UI", sans-serif; font-weight: bold; font-size: 34px; }
+.wahl-einheit { margin-top: 8px; font-size: 26px; color: #6e6e6e; text-align: right; }
+#dialog-abgabe .hinweis-zeile { min-height: 40px; margin-top: 16px; }
+#dialog-abgabe .knopf.weg { display: none; }
+
 /* Farben der gezeichneten Grafiken, als Klassen, damit dunkel.css sie mit umdreht */
 .sv-flaeche { fill: #e4e4e4; stroke: #6e6e6e; }
 .sv-achse, .sv-bogen { stroke: #6e6e6e; fill: none; }

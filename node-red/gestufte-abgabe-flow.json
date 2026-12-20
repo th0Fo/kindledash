@@ -4,7 +4,7 @@
   "type": "tab",
   "label": "Gestufte Abgabe",
   "disabled": false,
-  "info": "Stellt den Sollwert Netz (ESS) nach Akkustand und Solarleistung. Schreibt nur diesen einen Wert und nur bei einem Stufenwechsel. Werte oben im Baustein 'Stufe wählen' anpassen."
+  "info": "Stellt den Sollwert Netz (ESS) nach Akkustand und Solarleistung. Schreibt nur diesen einen Wert und nur bei einem Stufenwechsel. Werte oben im Baustein 'Stufe wählen' anpassen. Eine Vorgabe von Hand vom Kindle gilt bis zum nächsten Stufenwechsel."
  },
  {
   "id": "st00ein",
@@ -167,7 +167,7 @@
   "type": "function",
   "z": "st0000000000tab",
   "name": "Stufe wählen",
-  "func": "// Gestufte Abgabe: wählt den Sollwert Netz nach Akkustand und Solarleistung.\n// Alle Werte hier oben anpassen, dann \"Übernahme (Deploy)\" klicken.\nconst K = {\n    voll:   { ab: 95, bis: 90, watt: 600 },   // Akkustand in %: Stufe beginnt ab, endet unter\n    sonne:  { ab: 300, bis: 200, watt: 500 }, // Solarleistung in W, Mittel über 5 Minuten\n    normal: { watt: 300 },\n    nacht:  { unter: 10, ende: 30, watt: 200 }, // Solarleistung in W\n    obergrenze: 600,     // mehr wird nie geschrieben\n    haltezeitMin: 5,     // so lange bleibt eine Stufe mindestens stehen\n    datenMaxAlterMin: 5, // ältere Messwerte gelten als fehlend\n    ersatzWatt: 200      // Abgabe ohne gültige Messwerte oder bei ausgeschalteter Regelung\n};\n\nconst jetzt = Date.now();\nif (msg.topic === 'ein' || msg.topic === 'aus') {\n    flow.set('st_aktiv', msg.topic === 'ein');\n    flow.set('st_seit', 0);\n}\nconst aktiv = flow.get('st_aktiv') !== false;\nconst soc = flow.get('st_soc'), pv = flow.get('st_pv');\nconst frisch = v => v && typeof v.w === 'number' && jetzt - v.t < K.datenMaxAlterMin * 60000;\n\n// Solarleistung glätten: Mittel der letzten fünf Minutenwerte\nlet reihe = flow.get('st_pvReihe') || [];\nif (frisch(pv)) { reihe.push(pv.w); }\nreihe = reihe.slice(-5);\nflow.set('st_pvReihe', reihe);\nconst pvMittel = reihe.length ? reihe.reduce((a, b) => a + b, 0) / reihe.length : null;\n\nlet stufe = flow.get('st_stufe') || 'normal';\nlet neu = stufe, grund = '';\nif (!aktiv) {\n    neu = 'fest'; grund = 'Regelung aus';\n} else if (!frisch(soc) || pvMittel === null) {\n    neu = 'ersatz'; grund = 'keine Messwerte';\n} else {\n    const warVoll = stufe === 'voll', warSonne = stufe === 'sonne', warNacht = stufe === 'nacht';\n    if (soc.w >= K.voll.ab || (warVoll && soc.w >= K.voll.bis)) { neu = 'voll'; }\n    else if (pvMittel >= K.sonne.ab || (warSonne && pvMittel >= K.sonne.bis)) { neu = 'sonne'; }\n    else if (pvMittel < K.nacht.unter || (warNacht && pvMittel < K.nacht.ende)) { neu = 'nacht'; }\n    else { neu = 'normal'; }\n    grund = 'Akku ' + Math.round(soc.w) + ' %, Solar ' + Math.round(pvMittel) + ' W';\n}\n\n// Haltezeit: Wechsel zwischen den Regelstufen erst nach Ablauf, Aus und Ersatz sofort\nconst seit = flow.get('st_seit') || 0;\nconst sofort = neu === 'fest' || neu === 'ersatz' || stufe === 'fest' || stufe === 'ersatz';\nif (neu !== stufe && !sofort && jetzt - seit < K.haltezeitMin * 60000) { neu = stufe; }\nif (neu !== stufe) { flow.set('st_stufe', neu); flow.set('st_seit', jetzt); }\n\nconst watt = Math.min(K.obergrenze, (K[neu] && K[neu].watt) || K.ersatzWatt);\nnode.status({ fill: neu === 'ersatz' ? 'red' : (neu === 'fest' ? 'grey' : 'green'), shape: 'dot',\n    text: neu + ': ' + watt + ' W (' + grund + ')' });\n\n// Für andere Abläufe (KindleDash) sichtbar machen\nglobal.set('abgabe', { stufe: neu, watt: watt, seit: flow.get('st_seit') || jetzt, aktiv: aktiv, zeit: jetzt });\n\n// Nur schreiben, wenn sich der Sollwert ändert. Das schont den Speicher des GX.\nif (flow.get('st_geschrieben') === -watt) { return null; }\nflow.set('st_geschrieben', -watt);\nmsg.payload = -watt;\nreturn msg;\n",
+  "func": "// Gestufte Abgabe: wählt den Sollwert Netz nach Akkustand und Solarleistung.\n// Alle Werte hier oben anpassen, dann \"Übernahme (Deploy)\" klicken.\nconst K = {\n    voll:   { ab: 95, bis: 90, watt: 600 },   // Akkustand in %: Stufe beginnt ab, endet unter\n    sonne:  { ab: 300, bis: 200, watt: 500 }, // Solarleistung in W, Mittel über 5 Minuten\n    normal: { watt: 300 },\n    nacht:  { unter: 10, ende: 30, watt: 200 }, // Solarleistung in W\n    obergrenze: 600,     // mehr wird nie geschrieben\n    haltezeitMin: 5,     // so lange bleibt eine Stufe mindestens stehen\n    datenMaxAlterMin: 5, // ältere Messwerte gelten als fehlend\n    ersatzWatt: 200      // Abgabe ohne gültige Messwerte oder bei ausgeschalteter Regelung\n};\n\nconst jetzt = Date.now();\nif (msg.topic === 'ein' || msg.topic === 'aus') {\n    flow.set('st_aktiv', msg.topic === 'ein');\n    flow.set('st_seit', 0);\n}\nconst aktiv = flow.get('st_aktiv') !== false;\nconst soc = flow.get('st_soc'), pv = flow.get('st_pv');\nconst frisch = v => v && typeof v.w === 'number' && jetzt - v.t < K.datenMaxAlterMin * 60000;\n\n// Solarleistung glätten: Mittel der letzten fünf Minutenwerte (nur aus dem Minutentakt)\nlet reihe = flow.get('st_pvReihe') || [];\nif (frisch(pv) && msg.topic !== 'hand') { reihe.push(pv.w); }\nreihe = reihe.slice(-5);\nflow.set('st_pvReihe', reihe);\nconst pvMittel = reihe.length ? reihe.reduce((a, b) => a + b, 0) / reihe.length : null;\n\nlet stufe = flow.get('st_stufe') || 'normal';\nlet neu = stufe, grund = '';\nif (!aktiv) {\n    neu = 'fest'; grund = 'Regelung aus';\n} else if (!frisch(soc) || pvMittel === null) {\n    neu = 'ersatz'; grund = 'keine Messwerte';\n} else {\n    const warVoll = stufe === 'voll', warSonne = stufe === 'sonne', warNacht = stufe === 'nacht';\n    if (soc.w >= K.voll.ab || (warVoll && soc.w >= K.voll.bis)) { neu = 'voll'; }\n    else if (pvMittel >= K.sonne.ab || (warSonne && pvMittel >= K.sonne.bis)) { neu = 'sonne'; }\n    else if (pvMittel < K.nacht.unter || (warNacht && pvMittel < K.nacht.ende)) { neu = 'nacht'; }\n    else { neu = 'normal'; }\n    grund = 'Akku ' + Math.round(soc.w) + ' %, Solar ' + Math.round(pvMittel) + ' W';\n}\n\n// Haltezeit: Wechsel zwischen den Regelstufen erst nach Ablauf, Aus und Ersatz sofort\nconst seit = flow.get('st_seit') || 0;\nconst sofort = neu === 'fest' || neu === 'ersatz' || stufe === 'fest' || stufe === 'ersatz';\nif (neu !== stufe && !sofort && jetzt - seit < K.haltezeitMin * 60000) { neu = stufe; }\nif (neu !== stufe) { flow.set('st_stufe', neu); flow.set('st_seit', jetzt); }\n\n// Vorgabe von Hand: gilt genau bis die Automatik die Stufe wechselt, höchstens 24 Stunden,\n// und nur, solange die Regelung an ist\nlet hand = flow.get('st_hand');\nif (hand && (!aktiv || neu !== hand.stufe || jetzt - hand.seit > 24 * 3600000)) {\n    flow.set('st_hand', null);\n    hand = null;\n}\n\nconst watt = Math.min(K.obergrenze, hand ? hand.watt : ((K[neu] && K[neu].watt) || K.ersatzWatt));\nnode.status({ fill: neu === 'ersatz' ? 'red' : (neu === 'fest' ? 'grey' : (hand ? 'yellow' : 'green')), shape: 'dot',\n    text: neu + ': ' + watt + ' W' + (hand ? ' von Hand' : '') + ' (' + grund + ')' });\n\n// Für andere Abläufe (KindleDash) sichtbar machen\nglobal.set('abgabe', { stufe: neu, watt: watt, seit: flow.get('st_seit') || jetzt, aktiv: aktiv, zeit: jetzt,\n    hand: hand ? hand.watt : null, handSeit: hand ? hand.seit : null });\n\n// Nur schreiben, wenn sich der Sollwert ändert. Das schont den Speicher des GX.\nif (flow.get('st_geschrieben') === -watt) { return null; }\nflow.set('st_geschrieben', -watt);\nmsg.payload = -watt;\nreturn msg;\n",
   "outputs": 1,
   "noerr": 0,
   "initialize": "flow.set('st_geschrieben', undefined);",
@@ -216,6 +216,56 @@
   "targetType": "msg",
   "x": 820,
   "y": 320,
+  "wires": []
+ },
+ {
+  "id": "sthandin",
+  "type": "http in",
+  "z": "st0000000000tab",
+  "name": "GET /kindledash/abgabe",
+  "url": "/kindledash/abgabe",
+  "method": "get",
+  "upload": false,
+  "swaggerDoc": "",
+  "x": 220,
+  "y": 420,
+  "wires": [
+   [
+    "sthand"
+   ]
+  ]
+ },
+ {
+  "id": "sthand",
+  "type": "function",
+  "z": "st0000000000tab",
+  "name": "Vorgabe von Hand",
+  "func": "// Vorgabe von Hand vom Kindle: ?watt=500 setzt sie, ?auto=1 hebt sie auf.\n// Sie gilt bis zum nächsten Stufenwechsel, das prüft 'Stufe wählen'. Dort gilt auch die Obergrenze.\nconst q = msg.req.query || {};\nconst antwort = { ok: false };\nif (q.auto !== undefined) {\n    flow.set('st_hand', null);\n    antwort.ok = true; antwort.hand = null;\n} else {\n    const w = Math.round(Number(q.watt));\n    if (flow.get('st_aktiv') === false) { antwort.fehler = 'Regelung aus'; }\n    else if (!(w >= 0 && w <= 2000)) { antwort.fehler = 'watt fehlt oder ist unplausibel'; }\n    else {\n        flow.set('st_hand', { watt: w, stufe: flow.get('st_stufe') || 'normal', seit: Date.now() });\n        antwort.ok = true; antwort.hand = w;\n    }\n}\nmsg.payload = antwort;\nmsg.statusCode = antwort.ok ? 200 : 400;\nmsg.headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };\n// zweiter Ausgang: sofort neu wählen und schreiben, nicht erst im nächsten Minutentakt\nreturn [msg, antwort.ok ? { topic: 'hand' } : null];\n",
+  "outputs": 2,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 460,
+  "y": 420,
+  "wires": [
+   [
+    "sthandout"
+   ],
+   [
+    "stregel"
+   ]
+  ]
+ },
+ {
+  "id": "sthandout",
+  "type": "http response",
+  "z": "st0000000000tab",
+  "name": "",
+  "statusCode": "",
+  "headers": {},
+  "x": 680,
+  "y": 420,
   "wires": []
  }
 ]

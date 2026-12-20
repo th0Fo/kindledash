@@ -107,6 +107,20 @@
     </div>
   </div>
 
+  <!-- Steckerbetrieb: Abgabe von Hand, gilt bis zum nächsten Stufenwechsel der Automatik -->
+  <div id="dialog-abgabe" class="dialog">
+    <h2><svg class="i"><use xlink:href="#stecker"/></svg>Abgabe ins Haus</h2>
+    <p id="abgabe-text"></p>
+    <div class="segment wahl" id="abgabe-wahl"><div data-abgabe="0">0</div><div data-abgabe="100">100</div><div data-abgabe="200">200</div><div data-abgabe="300">300</div><div data-abgabe="400">400</div><div data-abgabe="500">500</div><div data-abgabe="600">600</div></div>
+    <div class="wahl-einheit">Watt</div>
+    <div class="hinweis-zeile" id="abgabe-status"></div>
+    <div class="knoepfe">
+      <div class="knopf" id="abgabe-auto">Automatik</div>
+      <div class="knopf" data-schliessen="1">Abbrechen</div>
+      <div class="knopf primaer" id="abgabe-setzen">Übernehmen</div>
+    </div>
+  </div>
+
   <div id="dialog-einstellungen" class="dialog">
     <h2><svg class="i"><use xlink:href="#zahnrad"/></svg><span class="titel">Einstellungen</span><span class="version" id="version-knopf"></span></h2>
     <div class="einstellung">

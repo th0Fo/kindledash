@@ -20,12 +20,14 @@ In den Einstellungen unter **Betrieb**, abgelegt bei den Anlagendaten (Vorgabe: 
 
 Die Tagessummen rechnet der Kindle aus den Verlaufspunkten des Ablaufs (alle 5 Minuten ein Mittelwert). Nach einem Neustart von Node-RED fehlt der Verlauf bis dahin.
 
+**Abgabe von Hand**: Ein Tipp auf die Kachel »Abgabe ins Haus« oder die Stufe in der Kopfzeile öffnet die Wahl von 0 bis 600 W. Die Vorgabe gilt bis zum nächsten Stufenwechsel der Automatik (höchstens 24 Stunden), dann regelt wieder die Gestufte Abgabe. »Automatik« hebt sie vorher auf. Die Kopfzeile zeigt »Von Hand: … W«. Der Weg: App → Signaldatei → `dienst.sh` → `GET https://GX:1881/kindledash/abgabe?watt=…` → Gestufte Abgabe. An der Mindestladung pausiert ESS die Abgabe trotzdem.
+
 ## Node-RED auf dem GX
 
 | Datei | Ablauf | Schreibt |
 |---|---|---|
-| `node-red/kindledash-flow.json` | KindleDash, Version 2: `GET /kindledash/werte` mit Stufe, Sollwert, Verlauf | nichts |
-| `node-red/gestufte-abgabe-flow.json` | Gestufte Abgabe: Sollwert Netz nach Akkustand und Solarleistung | `/Settings/CGwacs/AcPowerSetPoint`, nur bei Stufenwechsel |
+| `node-red/kindledash-flow.json` | KindleDash, Version 3: `GET /kindledash/werte` mit Stufe, Sollwert, Vorgabe von Hand, Verlauf | nichts |
+| `node-red/gestufte-abgabe-flow.json` | Gestufte Abgabe, Version 2: Sollwert Netz nach Akkustand und Solarleistung, `GET /kindledash/abgabe` für die Vorgabe von Hand | `/Settings/CGwacs/AcPowerSetPoint`, nur bei Wechsel des Sollwerts |
 
 Beide werden aus `werkzeuge/flow_erzeugen.py` und `werkzeuge/abgabe_erzeugen.py` erzeugt, nicht von Hand ändern. Lese-Bausteine vertragen den Dienst mit `/0`, Schreib-Bausteine nicht (sie zeigen dann »disconnected«).
 

@@ -48,7 +48,7 @@
 
   // Was gerade angezeigt wird, aus der Anlage oder aus der Demo
   var daten = { soc: 0, akkuW: 0, pvW: 0, hausW: 0, netzW: null, netz: null, netzSeit: null, minSoc: null,
-    stufe: null, stufeW: null, regelung: null, verlauf: null };
+    stufe: null, stufeW: null, regelung: null, verlauf: null, hand: null };
   var werte = { letzte: null, letzteFrisch: 0, gx: "", fehler: "Dienst läuft nicht" };
   var demo = null;
 
@@ -212,8 +212,9 @@
       $("status").innerHTML = icon("stecker") + "Abgabe pausiert";
     } else if (z === "abgabe") {
       // ohne den Ablauf »Gestufte Abgabe« (oder mit dem Ablauf Version 1) fehlt die Stufe
-      $("status").innerHTML = icon("stecker") + (daten.stufe ? "Stufe " + (STUFEN[daten.stufe] || daten.stufe) +
-        (daten.stufeW !== null ? ", " + daten.stufeW + " W" : "") : "Abgabe ins Haus");
+      $("status").innerHTML = icon("stecker") + (daten.hand !== null ? "Von Hand: " + daten.hand + " W" :
+        (daten.stufe ? "Stufe " + (STUFEN[daten.stufe] || daten.stufe) +
+          (daten.stufeW !== null ? ", " + daten.stufeW + " W" : "") : "Abgabe ins Haus"));
     } else if (z === "netzausfall") {
       $("status").innerHTML = icon("stecker-aus") + "Stromausfall" + (daten.netzSeit ? " seit " + uhrzeit(daten.netzSeit) : "");
     } else if (z === "insel") {
@@ -281,6 +282,7 @@
     daten.stufeW = typeof w.stufeW === "number" ? Math.round(w.stufeW) : null;
     daten.regelung = typeof w.regelung === "boolean" ? w.regelung : null;
     daten.verlauf = w.verlauf && w.verlauf.length !== undefined ? w.verlauf : null;
+    daten.hand = typeof w.hand === "number" ? Math.round(w.hand) : null;
   }
 
   // --- Demo ------------------------------------------------------------------
@@ -346,6 +348,14 @@
       daten.stufeW = { voll: 600, sonne: 500, normal: 300, nacht: 200 }[tag.stufe];
       daten.regelung = true;
       daten.verlauf = tag.verlauf;
+      // Vorgabe von Hand in der Demo: gilt wie auf dem GX bis zum nächsten Stufenwechsel
+      if (demoHand && demoHand.stufe !== tag.stufe) { demoHand = null; }
+      daten.hand = demoHand ? demoHand.watt : null;
+      // an der Mindestladung pausiert ESS die Abgabe auch bei einer Vorgabe von Hand
+      if (demoHand && !ausfall && tag.abgabe > 0) {
+        daten.netzW = -demoHand.watt;
+        daten.akkuW = Math.round(tag.pv - demoHand.watt - 15);
+      }
       return;
     }
     if (!demo || demo.ausfall !== ausfall) {
@@ -374,6 +384,59 @@
     daten.stufeW = null;
     daten.regelung = null;
     daten.verlauf = null;
+    daten.hand = null;
+  }
+
+  // --- Abgabe von Hand (Steckerbetrieb) ----------------------------------------
+  // Die Vorgabe geht über den Dienst an die Gestufte Abgabe auf dem GX und gilt dort bis
+  // zum nächsten Stufenwechsel der Automatik. Die Demo spielt das nur nach.
+
+  var demoHand = null, abgabeWahl = null, abgabeWarten = null;
+
+  function stufeText() {
+    return daten.stufe ? "Stufe " + (STUFEN[daten.stufe] || daten.stufe) +
+      (daten.stufeW !== null && daten.hand === null ? ", " + daten.stufeW + " W" : "") : "";
+  }
+
+  function dialogAbgabe(meldung) {
+    var s = stufeText(), kinder = $("abgabe-wahl").getElementsByTagName("div"), i;
+    $("abgabe-text").innerHTML = daten.hand !== null ?
+      "Von Hand: " + daten.hand + " W. Beim nächsten Stufenwechsel übernimmt wieder die Automatik" + (s ? ", jetzt " + s : "") + "." :
+      (s ? "Automatik: " + s + ". " : "") + "Eine Vorgabe gilt bis zum nächsten Stufenwechsel.";
+    if (abgabeWahl === null) { abgabeWahl = daten.hand !== null ? daten.hand : (daten.stufeW !== null ? daten.stufeW : 300); }
+    for (i = 0; i < kinder.length; i++) { kinder[i].className = +kinder[i].getAttribute("data-abgabe") === abgabeWahl ? "an" : ""; }
+    $("abgabe-status").innerHTML = meldung || "";
+    $("abgabe-auto").className = "knopf" + (daten.hand !== null ? "" : " weg");
+  }
+
+  // ziel: Watt oder null für »Automatik«
+  function abgabeSenden(ziel) {
+    if (einstellungen.quelle !== "anlage") {
+      demoHand = ziel === null ? null : { watt: ziel, stufe: daten.stufe };
+      schliesseAlle();
+      demoSchritt();
+      alles();
+      return;
+    }
+    befehl("abgabe-" + (ziel === null ? "auto" : ziel));
+    dialogAbgabe("Wird an den GX übertragen");
+    var versuche = 0;
+    if (abgabeWarten) { clearInterval(abgabeWarten); }
+    // der Dienst holt nach dem Befehl gleich frische Werte, die App fragt alle zwei Sekunden nach
+    abgabeWarten = setInterval(function () {
+      versuche++;
+      werteHolen(function () {
+        anlageWerte();
+        if (daten.hand === ziel) {
+          clearInterval(abgabeWarten); abgabeWarten = null;
+          schliesseAlle();
+          alles();
+        } else if (versuche >= 8) {
+          clearInterval(abgabeWarten); abgabeWarten = null;
+          dialogAbgabe("Keine Bestätigung vom GX");
+        }
+      });
+    }, 2000);
   }
 
   // Ein Takt: neue Werte holen (Anlage) oder weiterrechnen (Demo), dann zeichnen
@@ -863,6 +926,7 @@
     if (id === "dialog-laden") { dialogLaden(); }
     if (id === "dialog-einstellungen") { segmente(); versionKnopf(); }
     if (id === "dialog-update") { dialogUpdate(); }
+    if (id === "dialog-abgabe") { abgabeWahl = null; dialogAbgabe(); }
     $(id).className = "dialog offen";
     koerperKlasse();
   }
@@ -1123,6 +1187,12 @@
       if (t.id === "as-zurueck") { assistentZurueck(); return; }
       if (t.id === "einrichtung-knopf") { assistentOeffnen(); return; }
       if (t.id === "laden-knopf") { oeffne("dialog-laden"); return; }
+      // Steckerbetrieb: Kachel »Abgabe ins Haus« oder die Stufe in der Kopfzeile öffnen die Vorgabe von Hand
+      if ((t.id === "haus-block" || t.id === "status") && stecker() &&
+          (zustand() === "abgabe" || zustand() === "pausiert")) { oeffne("dialog-abgabe"); return; }
+      if (t.getAttribute && t.getAttribute("data-abgabe")) { abgabeWahl = +t.getAttribute("data-abgabe"); dialogAbgabe(); return; }
+      if (t.id === "abgabe-setzen") { abgabeSenden(abgabeWahl); return; }
+      if (t.id === "abgabe-auto") { abgabeSenden(null); return; }
       if (t.id === "einstellungen-knopf") { oeffne("dialog-einstellungen"); return; }
       if (t.id === "beenden") { zumKindle(); return; }
       if (t.id === "version-knopf") {
@@ -1179,6 +1249,7 @@
   // Testansichten am PC: #laden und #einstellungen öffnen das Fenster, sobald die ersten Werte da sind
   if (oeffneLaden) { setTimeout(function () { oeffne("dialog-laden"); }, 1500); }
   if (/[#&]einstellungen/.test(location.hash)) { setTimeout(function () { oeffne("dialog-einstellungen"); }, 1500); }
+  if (/[#&]abgabe/.test(location.hash)) { setTimeout(function () { oeffne("dialog-abgabe"); }, 1500); }
   document.addEventListener("click", klick, false);
   document.addEventListener("keyup", function (e) {
     letzteBeruehrung = new Date().getTime();
