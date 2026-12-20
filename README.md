@@ -6,8 +6,32 @@ E-Ink-Dashboard auf einem Kindle Paperwhite 3 für das Victron-Hauskraftwerk.
 |---|---|
 | `kindle/web` | App für den Kindle-Browser (ES5) |
 | `kindle/*.sh` | Scriptlets für die Kindle-Bibliothek |
+| `node-red` | Abläufe für Node-RED auf dem GX, erzeugt von `werkzeuge/*_erzeugen.py` |
 | `werkzeuge` | Hilfsskripte am PC |
 | `entwurf` | Entwürfe und Bildschirmfotos |
+
+## Betrieb: Stecker oder Notstrom
+
+In den Einstellungen unter **Betrieb**, abgelegt bei den Anlagendaten (Vorgabe: Stecker).
+
+**Stecker**: Der MultiPlus hängt mit einem Schuko-Stecker an der Wand und gibt eine feste Leistung ins Haus ab. Ohne Netzzähler kennt der GX den Hausverbrauch nicht, statt dessen zeigt die Kachel die **Abgabe ins Haus** (minus Netzleistung am Stecker). Dazu Tagessummen (Abgabe, Solar, Prognose) und der Tagesverlauf von 0 bis 24 Uhr: Abgabe als Treppenlinie, Solar als dünne Linie, Prognose als Fläche, darüber die Stufen der »Gestuften Abgabe«. Die Restzeit gilt bis zur Mindestladung. Ist kein Netz am Stecker, steht in der Kopfzeile »Stecker getrennt seit …«, ohne Stromausfall-Ansicht.
+
+**Notstrom**: die bisherige Ansicht mit Hausverbrauch, Stromausfall und Reichweite. Gilt wieder, sobald Netzzähler und Notstrombereich angeschlossen sind.
+
+Die Tagessummen rechnet der Kindle aus den Verlaufspunkten des Ablaufs (alle 5 Minuten ein Mittelwert). Nach einem Neustart von Node-RED fehlt der Verlauf bis dahin.
+
+## Node-RED auf dem GX
+
+| Datei | Ablauf | Schreibt |
+|---|---|---|
+| `node-red/kindledash-flow.json` | KindleDash, Version 2: `GET /kindledash/werte` mit Stufe, Sollwert, Verlauf | nichts |
+| `node-red/gestufte-abgabe-flow.json` | Gestufte Abgabe: Sollwert Netz nach Akkustand und Solarleistung | `/Settings/CGwacs/AcPowerSetPoint`, nur bei Stufenwechsel |
+
+Beide werden aus `werkzeuge/flow_erzeugen.py` und `werkzeuge/abgabe_erzeugen.py` erzeugt, nicht von Hand ändern. Lese-Bausteine vertragen den Dienst mit `/0`, Schreib-Bausteine nicht (sie zeigen dann »disconnected«).
+
+Ein Update am Kindle spielt die Abläufe nicht ein. Dafür in Node-RED (VRM → Venus OS Large → Node-RED) den alten Reiter löschen, die neue Datei importieren und übernehmen. Die App läuft auch mit dem Ablauf Version 1 weiter, dann bleiben Stufe, Summen und Verlauf leer.
+
+Zum Testen am PC: `index.html#stecker`, `#notstrom`, `#normal` (Demo), `#netzausfall` (Demo mit Störung), `#offline`, `#hell`, `#dunkel`, `#quer-rechts`, `#einstellungen`.
 
 ## Dunkel und Beleuchtung
 

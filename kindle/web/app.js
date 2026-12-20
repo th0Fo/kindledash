@@ -11,6 +11,11 @@
   // meldet sie, 70 % gilt nur ohne Meldung), ohne Netz läuft der Akku bis zur Abschaltung.
   var MIN_SOC_NETZ = 70;
   var MIN_SOC_AUSFALL = 10;
+  // Steckerbetrieb: unter dieser Ladung stoppt die Abgabe (der GX meldet den Wert, 20 % gilt nur ohne Meldung)
+  var MIN_SOC_STECKER = 20;
+
+  // Stufen des Node-RED-Ablaufs »Gestufte Abgabe«
+  var STUFEN = { voll: "Voll", sonne: "Sonne", normal: "Normal", nacht: "Nacht", ersatz: "Ersatzwert", fest: "Regelung aus" };
 
   // Der Dienst auf dem Kindle (dienst.sh) legt die Werte vom GX hier ab
   var WERTE_DATEI = "file:///tmp/kindledash/werte.js";
@@ -22,7 +27,9 @@
   // Anlage in Hamm, nur die Modulleistung ist geschätzt (Typenschild offen).
   var ANLAGE_VORGABE = {
     ort: "Hamm", region: "Nordrhein-Westfalen", lat: 51.68, lon: 7.82,
-    module: 3, wp: 400, neigung: 35, richtung: "S", netzAngeschlossen: false
+    module: 3, wp: 400, neigung: 35, richtung: "S", netzAngeschlossen: false,
+    // "stecker": MultiPlus am Schuko-Stecker, gibt fest ins Haus ab; "notstrom": mit Netzzähler und Notstrombereich
+    betrieb: "stecker"
   };
   var WIRKUNGSGRAD = 0.8;
   var WETTER_MINUTEN = 30;
@@ -40,7 +47,8 @@
     "August", "September", "Oktober", "November", "Dezember"];
 
   // Was gerade angezeigt wird, aus der Anlage oder aus der Demo
-  var daten = { soc: 0, akkuW: 0, pvW: 0, hausW: 0, netz: null, netzSeit: null, minSoc: null };
+  var daten = { soc: 0, akkuW: 0, pvW: 0, hausW: 0, netzW: null, netz: null, netzSeit: null, minSoc: null,
+    stufe: null, stufeW: null, regelung: null, verlauf: null };
   var werte = { letzte: null, letzteFrisch: 0, gx: "", fehler: "Dienst läuft nicht" };
   var demo = null;
 
@@ -93,7 +101,14 @@
       var a = JSON.parse(localStorage.getItem("kindledash.anlage") || "null");
       if (a) { anlage = kopie(a); eingerichtet = true; }
     } catch (e2) { /* Vorgaben gelten */ }
+    // Anlagen von vor v1.1.0 kennen den Betrieb noch nicht, die Anlage läuft seit 20.12.2026 am Stecker
+    if (anlage.betrieb !== "stecker" && anlage.betrieb !== "notstrom") { anlage.betrieb = "stecker"; }
+    // zum Testen am PC: #stecker, #notstrom
+    var b = /[#&](stecker|notstrom)/.exec(location.hash);
+    if (b) { anlage.betrieb = b[1]; }
   }
+
+  function stecker() { return anlage.betrieb === "stecker"; }
 
   function kopie(o) { return JSON.parse(JSON.stringify(o)); }
 
@@ -114,9 +129,18 @@
     return einstellungen.ausrichtung === "hoch" ? "hoch" : "quer";
   }
 
-  // normal, netzausfall (Netz weg, obwohl angeschlossen), insel (ohne Netzanschluss) oder offline
+  function steckerGrenze() { return daten.minSoc !== null ? daten.minSoc : MIN_SOC_STECKER; }
+
+  // Notstrom: normal, netzausfall (Netz weg, obwohl angeschlossen), insel (ohne Netzanschluss).
+  // Stecker: abgabe, pausiert (Akku an der Untergrenze), getrennt (Stecker gezogen oder Netz weg).
+  // Beide: offline.
   function zustand() {
     if (einstellungen.quelle === "anlage" && !werteFrisch()) { return "offline"; }
+    if (stecker()) {
+      if (daten.netz === "aus") { return "getrennt"; }
+      var abgabe = daten.netzW !== null ? -daten.netzW : 0;
+      return daten.soc <= steckerGrenze() + 0.5 && abgabe < 30 ? "pausiert" : "abgabe";
+    }
     if (daten.netz === "aus") { return anlage.netzAngeschlossen || einstellungen.quelle === "demo-ausfall" ? "netzausfall" : "insel"; }
     return "normal";
   }
@@ -160,6 +184,7 @@
 
   function koerperKlasse() {
     var c = [ausrichtung(), zustand()];
+    if (stecker()) { c.push("stecker"); }
     var d = dunkelJetzt();
     if (d) { c.push("dunkel"); }
     // Beim Wechsel hell und dunkel bliebe sonst das alte Bild als Geist stehen
@@ -181,7 +206,15 @@
     $("uhr").innerHTML = jetzt.getHours() + ":" + (mm < 10 ? "0" : "") + mm;
 
     var z = zustand();
-    if (z === "netzausfall") {
+    if (z === "getrennt") {
+      $("status").innerHTML = icon("stecker-aus") + "Stecker getrennt" + (daten.netzSeit ? " seit " + uhrzeit(daten.netzSeit) : "");
+    } else if (z === "pausiert") {
+      $("status").innerHTML = icon("stecker") + "Abgabe pausiert";
+    } else if (z === "abgabe") {
+      // ohne den Ablauf »Gestufte Abgabe« (oder mit dem Ablauf Version 1) fehlt die Stufe
+      $("status").innerHTML = icon("stecker") + (daten.stufe ? "Stufe " + (STUFEN[daten.stufe] || daten.stufe) +
+        (daten.stufeW !== null ? ", " + daten.stufeW + " W" : "") : "Abgabe ins Haus");
+    } else if (z === "netzausfall") {
       $("status").innerHTML = icon("stecker-aus") + "Stromausfall" + (daten.netzSeit ? " seit " + uhrzeit(daten.netzSeit) : "");
     } else if (z === "insel") {
       $("status").innerHTML = icon("stecker-aus") + "ohne Stromnetz";
@@ -242,13 +275,20 @@
     daten.netz = w.netz || null;
     daten.netzSeit = w.netzSeit || null;
     daten.minSoc = typeof w.minSoc === "number" ? w.minSoc : null;
+    // ab Ablauf Version 2, sonst leer
+    daten.netzW = typeof w.netzW === "number" ? Math.round(w.netzW) : null;
+    daten.stufe = w.stufe || null;
+    daten.stufeW = typeof w.stufeW === "number" ? Math.round(w.stufeW) : null;
+    daten.regelung = typeof w.regelung === "boolean" ? w.regelung : null;
+    daten.verlauf = w.verlauf && w.verlauf.length !== undefined ? w.verlauf : null;
   }
 
   // --- Demo ------------------------------------------------------------------
   // Ein glaubwürdiger Tag: die Sonne folgt der echten Prognose, der Haushalt
   // schwankt mit gelegentlichen Spitzen, der Akku gleicht aus.
 
-  function demoSonne(jetzt) {
+  // zufall zwischen 0 und 1, ohne Angabe echter Zufall
+  function demoSonne(jetzt, zufall) {
     var h = jetzt.getHours() + jetzt.getMinutes() / 60, w;
     if (prognose) {
       var st = prognose.tage[0].stunden, a = Math.floor(h + 0.5), f = h + 0.5 - a;
@@ -256,11 +296,58 @@
     } else {
       w = 600 * Math.exp(-Math.pow(h - 13, 2) / 8);
     }
-    return Math.max(0, Math.round(w * (0.85 + Math.random() * 0.2)));
+    return Math.max(0, Math.round(w * (0.85 + (zufall === undefined ? Math.random() : zufall) * 0.2)));
+  }
+
+  // fester Zufall je Schritt, damit der Verlauf bei jedem Takt gleich bleibt
+  function demoZufall(i) {
+    var r = Math.sin(i * 12.9898 + 4.1414) * 43758.5453;
+    return r - Math.floor(r);
+  }
+
+  // Steckerbetrieb: der Tag ab Mitternacht in 5-Minuten-Schritten nach den Regeln der Gestuften Abgabe
+  function demoSteckerTag(jetzt, getrennt) {
+    var mitternacht = new Date(jetzt.getFullYear(), jetzt.getMonth(), jetzt.getDate()).getTime();
+    var WATT = { voll: 600, sonne: 500, normal: 300, nacht: 200 };
+    var soc = 88, stufe = "nacht", seit = mitternacht, netzSeit = jetzt.getTime() - 35 * 60000;
+    var verlauf = [], t, i = 0, pv = 0, abgabe = 0, akku = 0, neu, pause = false;
+    for (t = mitternacht; t <= jetzt.getTime(); t += 300000, i++) {
+      pv = demoSonne(new Date(t + 150000), demoZufall(i));
+      if (soc >= 95 || (stufe === "voll" && soc >= 90)) { neu = "voll"; }
+      else if (pv >= 300 || (stufe === "sonne" && pv >= 200)) { neu = "sonne"; }
+      else if (pv < 10 || (stufe === "nacht" && pv < 30)) { neu = "nacht"; }
+      else { neu = "normal"; }
+      if (neu !== stufe) { stufe = neu; seit = t; }
+      // wie ESS: an der Untergrenze Pause, weiter erst ein paar Prozent darüber
+      if (soc <= MIN_SOC_STECKER) { pause = true; } else if (soc >= MIN_SOC_STECKER + 3) { pause = false; }
+      abgabe = pause ? 0 : WATT[stufe];
+      if (getrennt && t >= netzSeit) { abgabe = 0; }
+      akku = pv - abgabe - 15;
+      if (akku > 0 && soc >= 100) { akku = 0; }
+      soc = Math.max(0, Math.min(100, soc + akku * (5 / 60) / (AKKU_KWH * 1000) * 100));
+      verlauf.push([t, abgabe, pv, stufe]);
+    }
+    return { soc: soc, stufe: stufe, seit: seit, abgabe: abgabe, pv: pv, akku: akku, verlauf: verlauf, netzSeit: netzSeit };
   }
 
   function demoSchritt() {
     var jetzt = new Date(), ausfall = einstellungen.quelle === "demo-ausfall";
+    if (stecker()) {
+      var tag = demoSteckerTag(jetzt, ausfall);
+      daten.soc = Math.round(tag.soc);
+      daten.akkuW = Math.round(tag.akku);
+      daten.pvW = tag.pv;
+      daten.hausW = 13;
+      daten.netzW = -tag.abgabe;
+      daten.netz = ausfall ? "aus" : "ein";
+      daten.netzSeit = ausfall ? tag.netzSeit : null;
+      daten.minSoc = MIN_SOC_STECKER;
+      daten.stufe = tag.stufe;
+      daten.stufeW = { voll: 600, sonne: 500, normal: 300, nacht: 200 }[tag.stufe];
+      daten.regelung = true;
+      daten.verlauf = tag.verlauf;
+      return;
+    }
     if (!demo || demo.ausfall !== ausfall) {
       demo = { soc: 78, zeit: jetzt.getTime(), ausfall: ausfall, seit: jetzt.getTime() - 35 * 60000 };
     }
@@ -282,6 +369,11 @@
     daten.netz = ausfall ? "aus" : "ein";
     daten.netzSeit = ausfall ? demo.seit : null;
     daten.minSoc = MIN_SOC_NETZ;
+    daten.netzW = null;
+    daten.stufe = null;
+    daten.stufeW = null;
+    daten.regelung = null;
+    daten.verlauf = null;
   }
 
   // Ein Takt: neue Werte holen (Anlage) oder weiterrechnen (Demo), dann zeichnen
@@ -449,6 +541,17 @@
   // Wie lange reicht der Akku, oder wann ist er voll
   function restzeit() {
     var w = daten.akkuW, kwh;
+    if (stecker()) {
+      var unten = steckerGrenze();
+      if (zustand() === "pausiert") { return "Abgabe pausiert bei " + Math.round(unten) + " %"; }
+      if (w > 30 && daten.soc < 100) { return "voll in etwa " + dauer((100 - daten.soc) / 100 * AKKU_KWH * 1000 / w); }
+      // ohne Netz am Stecker gibt der Akku nichts ab, eine Reichweite gibt es dann nicht
+      if (w < -30 && daten.netz !== "aus") {
+        kwh = (daten.soc - unten) / 100 * AKKU_KWH;
+        return kwh > 0 ? "noch etwa " + dauer(kwh * 1000 / -w) + " bis " + Math.round(unten) + " %" : "";
+      }
+      return "";
+    }
     if (netzladung) {
       kwh = (100 - daten.soc) / 100 * AKKU_KWH;
       return kwh > 0 ? "voll in etwa " + dauer(kwh * 1000 / LADELEISTUNG_W) : "";
@@ -484,8 +587,21 @@
     // ab vier Stellen kleiner setzen, damit nichts über den Rand läuft
     $("pv").innerHTML = daten.pvW + "<span>W</span>";
     $("pv").className = "wert" + (daten.pvW >= 1000 ? " lang" : "");
-    $("haus").innerHTML = daten.hausW + "<span>W</span>";
-    $("haus").className = "wert" + (daten.hausW >= 1000 ? " lang" : "");
+    if (stecker()) {
+      // Ohne Netzzähler kennt der GX den Hausverbrauch nicht. Statt dessen die Leistung am Stecker,
+      // negativ heißt Abgabe ins Haus. Mit dem Ablauf Version 1 fehlt sie, dann bleibt die Kachel leer.
+      var n = daten.netzW, bezug = n !== null && n > 20;
+      $("haus-label").innerHTML = bezug ? "Lädt aus dem Netz" : "Abgabe ins Haus";
+      $("haus").innerHTML = n === null ? "" : (bezug ? n : Math.max(0, -n)) + "<span>W</span>";
+      $("haus").className = "wert" + (n !== null && Math.abs(n) >= 1000 ? " lang" : "");
+      // dass der Stecker getrennt ist, steht schon in der Kopfzeile
+      $("haus-zusatz").innerHTML = "";
+    } else {
+      $("haus-label").innerHTML = "Verbrauch Haus";
+      $("haus").innerHTML = daten.hausW + "<span>W</span>";
+      $("haus").className = "wert" + (daten.hausW >= 1000 ? " lang" : "");
+      $("haus-zusatz").innerHTML = "";
+    }
     var grund = werte.fehler === "startet" || (!werte.letzte && startVersuche < 10) ? "Verbindung wird aufgebaut" :
       werte.fehler === "kein GX gefunden" ? "Kein GX im WLAN gefunden" :
       (werte.fehler === "Dienst läuft nicht" ? "Der Dienst auf dem Kindle läuft nicht" :
@@ -550,7 +666,7 @@
           prognose = prognoseAufbereiten(JSON.parse(x.responseText));
           localStorage.setItem("kindledash.prognose", JSON.stringify(prognose));
         } catch (e) { /* alte Prognose bleibt stehen */ }
-        wetter(); kurve(); woche();
+        wetter(); kurve(); tagesverlauf(); woche();
       }
     };
     x.send();
@@ -612,6 +728,94 @@
       marke + achse + "</svg>";
   }
 
+  // Steckerbetrieb: Tagessummen und Verlauf von 0 bis 24 Uhr. Die Punkte kommen alle fünf Minuten
+  // aus Node-RED: [Startzeit in ms, Abgabe in W, Solar in W, Stufe]. Fehlen sie (Ablauf Version 1),
+  // bleiben die Summen leer und die Kurve zeigt nur die Prognose.
+  function tagesverlauf() {
+    if (!stecker()) { return; }
+    var quer = ausrichtung() === "quer", W = quer ? 676 : 590, H = quer ? 170 : 200;
+    var band = 26, oben = band + 8, unten = H - 30, i, p, s;
+    var jetzt = new Date(), mitternacht = new Date(jetzt.getFullYear(), jetzt.getMonth(), jetzt.getDate()).getTime();
+    var punkte = [], abWh = 0, solarWh = 0;
+    for (i = 0; daten.verlauf && i < daten.verlauf.length; i++) {
+      p = daten.verlauf[i];
+      if (p[0] >= mitternacht && p[0] < mitternacht + 86400000) {
+        punkte.push(p);
+        abWh += Math.max(0, p[1]) * 5 / 60;
+        if (p[2] !== null) { solarWh += Math.max(0, p[2]) * 5 / 60; }
+      }
+    }
+    $("tv-abgabe").innerHTML = daten.verlauf ? komma(abWh / 1000, 1) + "<span>kWh</span>" : "";
+    $("tv-solar").innerHTML = daten.verlauf ? komma(solarWh / 1000, 1) + "<span>kWh</span>" : "";
+    $("tv-prognose").innerHTML = prognose ? komma(prognose.tage[0].kwh, 1) + "<span>kWh</span>" : "";
+
+    var spitze = 600, st = prognose ? prognose.tage[0].stunden : [];
+    for (i = 0; i < punkte.length; i++) { spitze = Math.max(spitze, punkte[i][1], punkte[i][2] || 0); }
+    for (s = 0; s < 24; s++) { spitze = Math.max(spitze, st[s] || 0); }
+    spitze = Math.ceil(spitze * 1.1 / 200) * 200;
+    function x(h) { return (h / 24 * W).toFixed(1); }
+    function y(w) { return (unten - Math.max(0, w) / spitze * (unten - oben)).toFixed(1); }
+    function stunde(t) { return (t - mitternacht) / 3600000; }
+
+    var svg = "";
+    if (prognose) {
+      // Open-Meteo gibt den Mittelwert der vorangegangenen Stunde, also eine halbe Stunde früher zeichnen
+      var f = "M0 " + unten;
+      for (s = 0; s <= 24; s++) { f += " L" + x(Math.max(0, s - 0.5)) + " " + y(st[s] || 0); }
+      svg += '<path class="sv-flaeche" d="' + f + " L" + W + " " + unten + ' Z" stroke-width="2"/>';
+    }
+    svg += '<line class="sv-achse" x1="0" y1="' + unten + '" x2="' + W + '" y2="' + unten + '" stroke-width="2"/>';
+
+    // Solar als dünne Linie, Lücken über zehn Minuten bleiben offen
+    var pfad = "", vor = null;
+    for (i = 0; i < punkte.length; i++) {
+      p = punkte[i];
+      if (p[2] === null) { vor = null; continue; }
+      pfad += (vor === null || p[0] - vor > 600000 ? " M" : " L") + x(stunde(p[0] + 150000)) + " " + y(p[2]);
+      vor = p[0];
+    }
+    if (pfad) { svg += '<path class="sv-solar" d="' + pfad + '" stroke-width="2" fill="none"/>'; }
+
+    // Abgabe als Treppenlinie: je Punkt waagerecht über seine fünf Minuten
+    pfad = ""; vor = null;
+    for (i = 0; i < punkte.length; i++) {
+      p = punkte[i];
+      pfad += (vor === null || p[0] - vor > 300000 ? " M" : " L") + x(stunde(p[0])) + " " + y(p[1]) +
+        " L" + x(stunde(p[0] + 300000)) + " " + y(p[1]);
+      vor = p[0];
+    }
+    if (pfad) { svg += '<path class="sv-abgabe" d="' + pfad + '" stroke-width="4" fill="none"/>'; }
+
+    // Stufen als Band oben: Name, wo Platz ist, sonst der Anfangsbuchstabe
+    svg += '<line class="sv-achse" x1="0" y1="' + band + '" x2="' + W + '" y2="' + band + '" stroke-width="1"/>';
+    function abschnitt(l) {
+      var x0 = +x(stunde(l.von)), x1 = +x(stunde(l.bis)), name = STUFEN[l.stufe] || l.stufe || "";
+      var text = x1 - x0 >= name.length * 11 + 10 ? name : (x1 - x0 >= 16 ? name.charAt(0) : "");
+      return '<line class="sv-achse" x1="' + x0 + '" y1="2" x2="' + x0 + '" y2="' + band + '" stroke-width="1"/>' +
+        (text ? '<text class="sv-text" x="' + ((x0 + x1) / 2).toFixed(1) + '" y="19" font-size="20" text-anchor="middle">' +
+          text + "</text>" : "");
+    }
+    var lauf = null;
+    for (i = 0; i < punkte.length; i++) {
+      p = punkte[i];
+      if (lauf && lauf.stufe === p[3] && p[0] - lauf.bis <= 0) { lauf.bis = p[0] + 300000; continue; }
+      if (lauf && lauf.stufe) { svg += abschnitt(lauf); }
+      lauf = { stufe: p[3], von: p[0], bis: p[0] + 300000 };
+    }
+    if (lauf && lauf.stufe) { svg += abschnitt(lauf); }
+
+    var jx = x(stunde(jetzt.getTime()));
+    svg += '<line class="sv-jetzt" x1="' + jx + '" y1="' + band + '" x2="' + jx + '" y2="' + unten +
+      '" stroke-width="2" stroke-dasharray="4 5"/>';
+    var marken = [0, 6, 12, 18, 24], k;
+    for (k = 0; k < marken.length; k++) {
+      svg += '<text class="sv-text" x="' + x(marken[k]) + '" y="' + (H - 6) + '" font-size="22" text-anchor="' +
+        (k === 0 ? "start" : (k === marken.length - 1 ? "end" : "middle")) + '">' + marken[k] + "</text>";
+    }
+    svg += '<text class="sv-text" x="4" y="' + (oben + 18) + '" font-size="20">' + spitze + " W</text>";
+    $("tv-kurve").innerHTML = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + " " + H + '">' + svg + "</svg>";
+  }
+
   function woche() {
     if (!prognose) { return; }
     var html = "", i, t, d;
@@ -639,13 +843,17 @@
   }
 
   function segmente() {
-    var gruppen = ["ausrichtung", "quelle", "takt", "dunkel", "lichtAus"], g, el, kinder, i;
+    var gruppen = ["ausrichtung", "quelle", "betrieb", "takt", "dunkel", "lichtAus"], g, el, kinder, i, wert;
+    // die Störung der Demo heißt je nach Betrieb anders
+    $("demo-stoerung").innerHTML = stecker() ? "Demo<br>getrennt" : "Demo<br>Stromausfall";
     for (g = 0; g < gruppen.length; g++) {
       el = $(gruppen[g]);
       kinder = el.getElementsByTagName("div");
+      // der Betrieb gehört zur Anlage, alles andere zu den Einstellungen des Kindle
+      wert = gruppen[g] === "betrieb" ? anlage.betrieb : einstellungen[gruppen[g]];
       for (i = 0; i < kinder.length; i++) {
         kinder[i].className = (kinder[i].innerHTML.indexOf("<br") >= 0 ? "zwei " : "") +
-          (kinder[i].getAttribute("data-wert") === String(einstellungen[gruppen[g]]) ? "an" : "");
+          (kinder[i].getAttribute("data-wert") === String(wert) ? "an" : "");
       }
     }
   }
@@ -673,6 +881,7 @@
     hauptwerte();
     wetter();
     kurve();
+    tagesverlauf();
     woche();
   }
 
@@ -942,8 +1151,15 @@
       if (t.id === "schleier" || t.getAttribute("data-schliessen")) { schliesseAlle(); return; }
       if (t.getAttribute("data-wert") && t.parentNode && t.parentNode.className === "segment") {
         var gruppe = t.parentNode.id, wert = t.getAttribute("data-wert");
-        einstellungen[gruppe] = gruppe === "takt" || gruppe === "lichtAus" ? +wert : wert;
-        speichern();
+        if (gruppe === "betrieb") {
+          anlage.betrieb = wert;
+          anlageSpeichern();
+          demo = null;
+          takt();
+        } else {
+          einstellungen[gruppe] = gruppe === "takt" || gruppe === "lichtAus" ? +wert : wert;
+          speichern();
+        }
         if (gruppe === "takt") { taktStarten(); }
         if (gruppe === "quelle") { netzladung = false; takt(); }
         alles();
@@ -980,7 +1196,7 @@
   }
   // Uhr jede volle Minute, öfter zeichnet E-Ink nur Geisterbilder
   setTimeout(function () { kopf(); setInterval(kopf, 60000); }, (60 - new Date().getSeconds()) * 1000);
-  setInterval(kurve, 10 * 60000);
+  setInterval(function () { kurve(); tagesverlauf(); }, 10 * 60000);
   wetterHolen();
   setInterval(wetterHolen, WETTER_MINUTEN * 60000);
 })();

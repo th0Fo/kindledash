@@ -52,7 +52,7 @@
     </div>
     <div id="fluss">
       <div class="fluss-wert" id="pv-block"><div class="label">Erzeugung Sonne</div><div class="wert" id="pv"></div></div>
-      <div class="fluss-wert" id="haus-block"><div class="label">Verbrauch Haus</div><div class="wert" id="haus"></div></div>
+      <div class="fluss-wert" id="haus-block"><div class="label" id="haus-label">Verbrauch Haus</div><div class="wert" id="haus"></div><div class="zusatz" id="haus-zusatz"></div></div>
     </div>
     <div id="getrennt">
       <svg class="i"><use xlink:href="#wlan-aus"/></svg>
@@ -74,6 +74,16 @@
       </div>
       <div class="legende"><span><i class="flaeche-m"></i>Prognose</span><span><i class="jetzt-m"></i>jetzt</span></div>
       <div id="kurve"></div>
+    </div>
+    <!-- Steckerbetrieb: statt der Prognose die Tagessummen und der Verlauf der Abgabe -->
+    <div id="tagesverlauf">
+      <div class="tv-kopf">
+        <div><span class="label">Abgabe heute</span><b id="tv-abgabe"></b></div>
+        <div><span class="label">Solar heute</span><b id="tv-solar"></b></div>
+        <div><span class="label">Prognose</span><b id="tv-prognose"></b></div>
+      </div>
+      <div class="legende"><span><i class="abgabe-m"></i>Abgabe</span><span><i class="solar-m"></i>Solar</span><span><i class="flaeche-m"></i>Prognose</span></div>
+      <div id="tv-kurve"></div>
     </div>
   </div>
 
@@ -105,7 +115,11 @@
     </div>
     <div class="einstellung">
       <span class="label">Werte</span>
-      <div class="segment" id="quelle"><div data-wert="anlage">Anlage</div><div data-wert="demo">Demo</div><div data-wert="demo-ausfall" class="zwei">Demo<br>Stromausfall</div></div>
+      <div class="segment" id="quelle"><div data-wert="anlage">Anlage</div><div data-wert="demo">Demo</div><div data-wert="demo-ausfall" class="zwei" id="demo-stoerung">Demo<br>Stromausfall</div></div>
+    </div>
+    <div class="einstellung">
+      <span class="label">Betrieb</span>
+      <div class="segment" id="betrieb"><div data-wert="stecker" class="zwei">Stecker<br>Abgabe ins Haus</div><div data-wert="notstrom" class="zwei">Notstrom<br>mit Netzzähler</div></div>
     </div>
     <div class="einstellung">
       <span class="label">Aktualisierung</span>

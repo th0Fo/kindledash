@@ -4,7 +4,7 @@
     "type": "tab",
     "label": "KindleDash",
     "disabled": false,
-    "info": "Liefert Werte für das Kindle-Dashboard. Liest nur, schreibt nichts an der Anlage."
+    "info": "Liefert Werte für das Kindle-Dashboard (Version 2). Liest nur, schreibt nichts an der Anlage."
   },
   {
     "id": "kd00ein",
@@ -343,6 +343,131 @@
     ]
   },
   {
+    "id": "kd08ein",
+    "type": "victron-input-settings",
+    "z": "kd0000000000tab",
+    "service": "com.victronenergy.settings/0",
+    "path": "/Settings/CGwacs/AcPowerSetPoint",
+    "serviceObj": {
+      "service": "com.victronenergy.settings/0",
+      "name": "Venus settings"
+    },
+    "pathObj": {
+      "path": "/Settings/CGwacs/AcPowerSetPoint",
+      "type": "float",
+      "name": "ESS control loop setpoint (W)"
+    },
+    "name": "",
+    "onlyChanges": false,
+    "x": 220,
+    "y": 540,
+    "wires": [
+      [
+        "kd08fn"
+      ]
+    ]
+  },
+  {
+    "id": "kd08fn",
+    "type": "function",
+    "z": "kd0000000000tab",
+    "name": "merken sollW",
+    "func": "flow.set('kd_sollW', { w: msg.payload, t: Date.now() });\nreturn null;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 560,
+    "y": 540,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "kd09ein",
+    "type": "victron-input-settings",
+    "z": "kd0000000000tab",
+    "service": "com.victronenergy.settings/0",
+    "path": "/Settings/CGwacs/MaxDischargePower",
+    "serviceObj": {
+      "service": "com.victronenergy.settings/0",
+      "name": "Venus settings"
+    },
+    "pathObj": {
+      "path": "/Settings/CGwacs/MaxDischargePower",
+      "type": "float",
+      "name": "ESS max discharge power (W)"
+    },
+    "name": "",
+    "onlyChanges": false,
+    "x": 220,
+    "y": 600,
+    "wires": [
+      [
+        "kd09fn"
+      ]
+    ]
+  },
+  {
+    "id": "kd09fn",
+    "type": "function",
+    "z": "kd0000000000tab",
+    "name": "merken maxW",
+    "func": "flow.set('kd_maxW', { w: msg.payload, t: Date.now() });\nreturn null;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 560,
+    "y": 600,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "kdtakt",
+    "type": "inject",
+    "z": "kd0000000000tab",
+    "name": "jede Minute",
+    "props": [
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "repeat": "60",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "20",
+    "topic": "verlauf",
+    "x": 200,
+    "y": 700,
+    "wires": [
+      [
+        "kdverlauf"
+      ]
+    ]
+  },
+  {
+    "id": "kdverlauf",
+    "type": "function",
+    "z": "kd0000000000tab",
+    "name": "Verlauf sammeln",
+    "func": "const jetzt = Date.now();\nconst netz = flow.get('kd_netzW'), pv = flow.get('kd_pvW');\nconst frisch = v => v && typeof v.w === 'number' && jetzt - v.t < 5 * 60000;\nconst nr = Math.floor(jetzt / 300000);\nlet e = flow.get('kd_eimer');\nif (e && e.nr !== nr) {\n    if (e.n > 0) {\n        const v = flow.get('kd_verlauf') || [];\n        v.push([e.nr * 300000, Math.round(e.abgabe / e.n), e.pn ? Math.round(e.pv / e.pn) : null, e.stufe || '']);\n        while (v.length && v[0][0] < jetzt - 24 * 3600000) { v.shift(); }\n        flow.set('kd_verlauf', v);\n    }\n    e = null;\n}\nif (!e) { e = { nr: nr, abgabe: 0, n: 0, pv: 0, pn: 0, stufe: '' }; }\nif (frisch(netz)) { e.abgabe += -netz.w; e.n++; }\nif (frisch(pv)) { e.pv += pv.w; e.pn++; }\nconst a = global.get('abgabe');\nif (a && a.stufe) { e.stufe = a.stufe; }\nflow.set('kd_eimer', e);\nreturn null;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 460,
+    "y": 700,
+    "wires": [
+      []
+    ]
+  },
+  {
     "id": "kdhttpin",
     "type": "http in",
     "z": "kd0000000000tab",
@@ -352,7 +477,7 @@
     "upload": false,
     "swaggerDoc": "",
     "x": 200,
-    "y": 580,
+    "y": 760,
     "wires": [
       [
         "kdantwort"
@@ -364,14 +489,14 @@
     "type": "function",
     "z": "kd0000000000tab",
     "name": "Werte als JSON",
-    "func": "const schluessel = [\"soc\", \"akkuW\", \"pvW\", \"hausW\", \"netzW\", \"netzQuelle\", \"zustand\", \"minSoc\"];\nconst out = { kindledash: 1, zeit: Date.now() };\nlet neuste = 0;\nfor (const k of schluessel) {\n    const v = flow.get('kd_' + k);\n    if (v && v.w !== null && v.w !== undefined) { out[k] = v.w; neuste = Math.max(neuste, v.t); }\n}\n// 240 heißt: kein Netz am AC-Eingang (Wechselrichterbetrieb)\nif (out.netzQuelle !== undefined) { out.netz = out.netzQuelle === 240 ? 'aus' : 'ein'; }\nout.netzSeit = flow.get('kd_netzSeit') || null;\nout.alter = neuste ? Math.round((Date.now() - neuste) / 1000) : null;\nmsg.payload = out;\nmsg.headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' };\nreturn msg;",
+    "func": "const schluessel = [\"soc\", \"akkuW\", \"pvW\", \"hausW\", \"netzW\", \"netzQuelle\", \"zustand\", \"minSoc\", \"sollW\", \"maxW\"];\nconst out = { kindledash: 2, zeit: Date.now() };\nlet neuste = 0;\nfor (const k of schluessel) {\n    const v = flow.get('kd_' + k);\n    if (v && v.w !== null && v.w !== undefined) { out[k] = v.w; neuste = Math.max(neuste, v.t); }\n}\n// 240 heißt: kein Netz am AC-Eingang (Wechselrichterbetrieb)\nif (out.netzQuelle !== undefined) { out.netz = out.netzQuelle === 240 ? 'aus' : 'ein'; }\nout.netzSeit = flow.get('kd_netzSeit') || null;\nout.alter = neuste ? Math.round((Date.now() - neuste) / 1000) : null;\n// Stand der Gestufte Abgabe, nur wenn sie läuft\nconst a = global.get('abgabe');\nif (a && a.stufe) { out.stufe = a.stufe; out.stufeW = a.watt; out.stufeSeit = a.seit; out.regelung = a.aktiv; }\nout.verlauf = flow.get('kd_verlauf') || [];\nmsg.payload = out;\nmsg.headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' };\nreturn msg;",
     "outputs": 1,
     "noerr": 0,
     "initialize": "",
     "finalize": "",
     "libs": [],
     "x": 460,
-    "y": 580,
+    "y": 760,
     "wires": [
       [
         "kdhttpout"
@@ -386,7 +511,7 @@
     "statusCode": "",
     "headers": {},
     "x": 680,
-    "y": 580,
+    "y": 760,
     "wires": []
   }
 ]

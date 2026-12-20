@@ -7,12 +7,23 @@ Flow-Kontext und beantwortet GET /kindledash/werte mit JSON. Der Dienst auf
 dem Kindle fragt das alle 30 Sekunden über https://GX:1881 ab.
 
 Die Victron-Bausteine folgen dem Format aus den Beispielen von
-node-red-contrib-victron (Dienst mit /0, wie dort).
+node-red-contrib-victron (Dienst mit /0, wie dort; für Lese-Bausteine geht das).
+
+Version 2 (Steckerbetrieb) bringt dazu:
+- stufe, stufeW, stufeSeit, regelung aus dem Ablauf »Gestufte Abgabe«
+  (global 'abgabe'), fehlen, wenn der nicht läuft
+- sollW und maxW, eingestellter Sollwert Netz und Grenze der Abgabe
+- verlauf: alle 5 Minuten ein Punkt [Startzeit in ms, Abgabe ins Haus in W,
+  Solar in W, Stufe], Mittel aus den Minutenwerten, die letzten 24 Stunden.
+  Die Tagessummen und den Tageswechsel rechnet der Kindle in seiner Ortszeit,
+  dann hängt nichts an der Zeitzone von Node-RED. Nach einem Neustart von
+  Node-RED fehlt der Verlauf bis dahin, der Kindle zeigt eine Lücke.
 """
 import json
 import sys
 
 TAB = "kd0000000000tab"
+VERSION = 2
 
 # Schlüssel, D-Bus-Dienst, Pfad, Typ, Anzeigename, Knotentyp
 EINGAENGE = [
@@ -25,6 +36,11 @@ EINGAENGE = [
     ("zustand", "com.victronenergy.system/0", "/SystemState/State", "enum", "System state", "victron-input-system"),
     ("minSoc", "com.victronenergy.settings/0", "/Settings/CGwacs/BatteryLife/MinimumSocLimit", "float",
      "ESS Minimum SoC (unless grid fails) (%)", "victron-input-settings"),
+    # ab Version 2, Pfade aus der Victron-Dokumentation, an der Anlage beim Import gegenprüfen
+    ("sollW", "com.victronenergy.settings/0", "/Settings/CGwacs/AcPowerSetPoint", "float",
+     "ESS control loop setpoint (W)", "victron-input-settings"),
+    ("maxW", "com.victronenergy.settings/0", "/Settings/CGwacs/MaxDischargePower", "float",
+     "ESS max discharge power (W)", "victron-input-settings"),
 ]
 
 MERKEN = "flow.set('kd_{k}', {{ w: msg.payload, t: Date.now() }});\nreturn null;"
@@ -39,9 +55,35 @@ NETZ = (
     "return null;"
 )
 
+# Jede Minute: Abgabe (minus Netzleistung am Stecker) und Solar in den laufenden
+# 5-Minuten-Eimer, ein voller Eimer wird ein Punkt im Verlauf
+VERLAUF = (
+    "const jetzt = Date.now();\n"
+    "const netz = flow.get('kd_netzW'), pv = flow.get('kd_pvW');\n"
+    "const frisch = v => v && typeof v.w === 'number' && jetzt - v.t < 5 * 60000;\n"
+    "const nr = Math.floor(jetzt / 300000);\n"
+    "let e = flow.get('kd_eimer');\n"
+    "if (e && e.nr !== nr) {\n"
+    "    if (e.n > 0) {\n"
+    "        const v = flow.get('kd_verlauf') || [];\n"
+    "        v.push([e.nr * 300000, Math.round(e.abgabe / e.n), e.pn ? Math.round(e.pv / e.pn) : null, e.stufe || '']);\n"
+    "        while (v.length && v[0][0] < jetzt - 24 * 3600000) { v.shift(); }\n"
+    "        flow.set('kd_verlauf', v);\n"
+    "    }\n"
+    "    e = null;\n"
+    "}\n"
+    "if (!e) { e = { nr: nr, abgabe: 0, n: 0, pv: 0, pn: 0, stufe: '' }; }\n"
+    "if (frisch(netz)) { e.abgabe += -netz.w; e.n++; }\n"
+    "if (frisch(pv)) { e.pv += pv.w; e.pn++; }\n"
+    "const a = global.get('abgabe');\n"
+    "if (a && a.stufe) { e.stufe = a.stufe; }\n"
+    "flow.set('kd_eimer', e);\n"
+    "return null;"
+)
+
 ANTWORT = (
     "const schluessel = " + json.dumps([e[0] for e in EINGAENGE]) + ";\n"
-    "const out = { kindledash: 1, zeit: Date.now() };\n"
+    "const out = { kindledash: " + str(VERSION) + ", zeit: Date.now() };\n"
     "let neuste = 0;\n"
     "for (const k of schluessel) {\n"
     "    const v = flow.get('kd_' + k);\n"
@@ -51,6 +93,10 @@ ANTWORT = (
     "if (out.netzQuelle !== undefined) { out.netz = out.netzQuelle === 240 ? 'aus' : 'ein'; }\n"
     "out.netzSeit = flow.get('kd_netzSeit') || null;\n"
     "out.alter = neuste ? Math.round((Date.now() - neuste) / 1000) : null;\n"
+    "// Stand der Gestufte Abgabe, nur wenn sie läuft\n"
+    "const a = global.get('abgabe');\n"
+    "if (a && a.stufe) { out.stufe = a.stufe; out.stufeW = a.watt; out.stufeSeit = a.seit; out.regelung = a.aktiv; }\n"
+    "out.verlauf = flow.get('kd_verlauf') || [];\n"
     "msg.payload = out;\n"
     "msg.headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' };\n"
     "return msg;"
@@ -59,7 +105,8 @@ ANTWORT = (
 
 def main(ziel):
     knoten = [{"id": TAB, "type": "tab", "label": "KindleDash", "disabled": False,
-               "info": "Liefert Werte für das Kindle-Dashboard. Liest nur, schreibt nichts an der Anlage."}]
+               "info": "Liefert Werte für das Kindle-Dashboard (Version %d). Liest nur, schreibt nichts an der Anlage."
+                       % VERSION}]
     for i, (k, dienst, pfad, typ, name, art) in enumerate(EINGAENGE):
         ein, fn = "kd%02dein" % i, "kd%02dfn" % i
         knoten.append({
@@ -76,12 +123,18 @@ def main(ziel):
         })
     y = 60 + len(EINGAENGE) * 60 + 40
     knoten += [
+        {"id": "kdtakt", "type": "inject", "z": TAB, "name": "jede Minute",
+         "props": [{"p": "topic", "vt": "str"}], "repeat": "60", "crontab": "", "once": True, "onceDelay": "20",
+         "topic": "verlauf", "x": 200, "y": y, "wires": [["kdverlauf"]]},
+        {"id": "kdverlauf", "type": "function", "z": TAB, "name": "Verlauf sammeln", "func": VERLAUF,
+         "outputs": 1, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 460, "y": y, "wires": [[]]},
         {"id": "kdhttpin", "type": "http in", "z": TAB, "name": "GET /kindledash/werte", "url": "/kindledash/werte",
-         "method": "get", "upload": False, "swaggerDoc": "", "x": 200, "y": y, "wires": [["kdantwort"]]},
+         "method": "get", "upload": False, "swaggerDoc": "", "x": 200, "y": y + 60, "wires": [["kdantwort"]]},
         {"id": "kdantwort", "type": "function", "z": TAB, "name": "Werte als JSON", "func": ANTWORT,
-         "outputs": 1, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 460, "y": y, "wires": [["kdhttpout"]]},
+         "outputs": 1, "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 460, "y": y + 60,
+         "wires": [["kdhttpout"]]},
         {"id": "kdhttpout", "type": "http response", "z": TAB, "name": "", "statusCode": "", "headers": {},
-         "x": 680, "y": y, "wires": []},
+         "x": 680, "y": y + 60, "wires": []},
     ]
     with open(ziel, "w", encoding="utf-8", newline="\n") as f:
         json.dump(knoten, f, ensure_ascii=False, indent=2)

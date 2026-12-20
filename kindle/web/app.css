@@ -132,12 +132,35 @@ body.quer .anteil { text-align: left; margin-top: 14px; }
 #kurve { margin-top: 6px; height: 170px; }
 #kurve svg { display: block; }
 
+/* Steckerbetrieb: statt der Prognose die Tagessummen und der Verlauf der Abgabe */
+#tagesverlauf { display: none; position: absolute; }
+body.stecker #prognose { display: none; }
+body.stecker #tagesverlauf { display: block; }
+body.stecker #laden-knopf { display: none; }
+body.hoch #tagesverlauf { left: 370px; top: 0; width: 590px; }
+body.quer #tagesverlauf { left: 0; top: 0; width: 676px; }
+.tv-kopf { display: -webkit-box; }
+.tv-kopf div { display: block; -webkit-box-flex: 1; width: 0; }
+.tv-kopf .label { display: block; font-size: 26px; white-space: nowrap; }
+.tv-kopf b { display: block; font-family: "Ember Heavy", "Amazon Ember", "Segoe UI", sans-serif; font-weight: bold; font-size: 52px; line-height: 60px; white-space: nowrap; }
+.tv-kopf b span { font-size: 26px; margin-left: 4px; font-family: "Amazon Ember", "Segoe UI", sans-serif; }
+body.quer .tv-kopf { display: block; margin-left: 330px; height: 300px; }
+body.quer .tv-kopf div { width: auto; height: 92px; }
+body.quer .tv-kopf b { font-size: 48px; line-height: 56px; }
+.legende .abgabe-m { height: 6px; background: #000; }
+.legende .solar-m { height: 2px; background: #6e6e6e; }
+#tv-kurve { margin-top: 6px; }
+#tv-kurve svg { display: block; }
+.zusatz { font-size: 26px; color: #3a3a3a; white-space: nowrap; margin-top: 4px; }
+
 /* Farben der gezeichneten Grafiken, als Klassen, damit dunkel.css sie mit umdreht */
 .sv-flaeche { fill: #e4e4e4; stroke: #6e6e6e; }
 .sv-achse, .sv-bogen { stroke: #6e6e6e; fill: none; }
 .sv-jetzt, .sv-modul { stroke: #000; }
 .sv-boden { stroke: #b4b4b4; }
 .sv-text { fill: #6e6e6e; }
+.sv-solar { stroke: #6e6e6e; fill: none; }
+.sv-abgabe { stroke: #000; fill: none; }
 .sv-wert { fill: #000; }
 
 /* Woche */
@@ -166,15 +189,17 @@ body.quer .tag .saeule { height: 110px; }
 .dialog { display: none; position: absolute; background: #fff; border: 4px solid #000; border-radius: 12px; padding: 48px 48px 44px; }
 body.hoch .dialog { left: 56px; width: 960px; top: 300px; }
 body.quer .dialog { left: 244px; width: 960px; top: 120px; }
-body.hoch #dialog-einstellungen { top: 100px; }
-body.quer #dialog-einstellungen { top: 16px; padding-top: 26px; padding-bottom: 26px; }
-body.quer #dialog-einstellungen h2 { font-size: 44px; }
-body.quer #dialog-einstellungen .einstellung { margin-top: 14px; }
-body.quer #dialog-einstellungen .label { font-size: 26px; }
-body.quer #dialog-einstellungen .segment { margin-top: 6px; }
-body.quer #dialog-einstellungen .segment div { height: 76px; line-height: 68px; font-size: 30px; }
-body.quer #dialog-einstellungen .knoepfe { margin-top: 28px; }
-body.quer #dialog-einstellungen .knopf { height: 100px; line-height: 92px; }
+body.hoch #dialog-einstellungen { top: 40px; padding-top: 40px; padding-bottom: 40px; }
+body.hoch #dialog-einstellungen .einstellung { margin-top: 26px; }
+body.quer #dialog-einstellungen { top: 10px; padding-top: 18px; padding-bottom: 18px; }
+body.quer #dialog-einstellungen h2 { font-size: 40px; }
+body.quer #dialog-einstellungen h2 svg { width: 44px; height: 44px; }
+body.quer #dialog-einstellungen .einstellung { margin-top: 10px; }
+body.quer #dialog-einstellungen .label { font-size: 24px; }
+body.quer #dialog-einstellungen .segment { margin-top: 4px; }
+body.quer #dialog-einstellungen .segment div { height: 66px; line-height: 58px; font-size: 28px; }
+body.quer #dialog-einstellungen .knoepfe { margin-top: 20px; }
+body.quer #dialog-einstellungen .knopf { height: 88px; line-height: 80px; }
 #update-fortschritt { display: none; margin-top: 32px; }
 #update-fortschritt.an { display: block; }
 .balken { height: 40px; border: 4px solid #000; border-radius: 8px; overflow: hidden; background: #fff; }
@@ -265,4 +290,4 @@ body.assistent-offen #seite { visibility: hidden; }
 .segment div:first-child { border-left: 0; }
 .segment div.an { background: #000; color: #fff; font-weight: bold; }
 .segment div.zwei { line-height: 36px; padding-top: 10px; font-size: 30px; }
-body.quer #dialog-einstellungen .segment div.zwei { line-height: 30px; padding-top: 6px; font-size: 26px; }
+body.quer #dialog-einstellungen .segment div.zwei { line-height: 26px; padding-top: 4px; font-size: 24px; }

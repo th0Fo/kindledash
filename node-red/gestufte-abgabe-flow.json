@@ -1,0 +1,221 @@
+[
+ {
+  "id": "st0000000000tab",
+  "type": "tab",
+  "label": "Gestufte Abgabe",
+  "disabled": false,
+  "info": "Stellt den Sollwert Netz (ESS) nach Akkustand und Solarleistung. Schreibt nur diesen einen Wert und nur bei einem Stufenwechsel. Werte oben im Baustein 'Stufe wählen' anpassen."
+ },
+ {
+  "id": "st00ein",
+  "type": "victron-input-system",
+  "z": "st0000000000tab",
+  "service": "com.victronenergy.system/0",
+  "path": "/Dc/Battery/Soc",
+  "serviceObj": {
+   "service": "com.victronenergy.system/0",
+   "name": "Venus system"
+  },
+  "pathObj": {
+   "path": "/Dc/Battery/Soc",
+   "type": "float",
+   "name": "Battery State of Charge (%)"
+  },
+  "name": "",
+  "onlyChanges": false,
+  "x": 220,
+  "y": 60,
+  "wires": [
+   [
+    "st00fn"
+   ]
+  ]
+ },
+ {
+  "id": "st00fn",
+  "type": "function",
+  "z": "st0000000000tab",
+  "name": "merken soc",
+  "func": "flow.set('st_soc', { w: msg.payload, t: Date.now() });\nreturn null;",
+  "outputs": 1,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 560,
+  "y": 60,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "st01ein",
+  "type": "victron-input-system",
+  "z": "st0000000000tab",
+  "service": "com.victronenergy.system/0",
+  "path": "/Dc/Pv/Power",
+  "serviceObj": {
+   "service": "com.victronenergy.system/0",
+   "name": "Venus system"
+  },
+  "pathObj": {
+   "path": "/Dc/Pv/Power",
+   "type": "float",
+   "name": "PV - DC-coupled power (W)"
+  },
+  "name": "",
+  "onlyChanges": false,
+  "x": 220,
+  "y": 120,
+  "wires": [
+   [
+    "st01fn"
+   ]
+  ]
+ },
+ {
+  "id": "st01fn",
+  "type": "function",
+  "z": "st0000000000tab",
+  "name": "merken pv",
+  "func": "flow.set('st_pv', { w: msg.payload, t: Date.now() });\nreturn null;",
+  "outputs": 1,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 560,
+  "y": 120,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "sttakt",
+  "type": "inject",
+  "z": "st0000000000tab",
+  "name": "jede Minute",
+  "props": [
+   {
+    "p": "topic",
+    "vt": "str"
+   }
+  ],
+  "repeat": "60",
+  "crontab": "",
+  "once": true,
+  "onceDelay": "30",
+  "topic": "takt",
+  "x": 220,
+  "y": 220,
+  "wires": [
+   [
+    "stregel"
+   ]
+  ]
+ },
+ {
+  "id": "stein",
+  "type": "inject",
+  "z": "st0000000000tab",
+  "name": "Regelung EIN",
+  "props": [
+   {
+    "p": "topic",
+    "vt": "str"
+   }
+  ],
+  "repeat": "",
+  "crontab": "",
+  "once": false,
+  "onceDelay": "30",
+  "topic": "ein",
+  "x": 220,
+  "y": 280,
+  "wires": [
+   [
+    "stregel"
+   ]
+  ]
+ },
+ {
+  "id": "staus",
+  "type": "inject",
+  "z": "st0000000000tab",
+  "name": "Regelung AUS (fest 200 W)",
+  "props": [
+   {
+    "p": "topic",
+    "vt": "str"
+   }
+  ],
+  "repeat": "",
+  "crontab": "",
+  "once": false,
+  "onceDelay": "30",
+  "topic": "aus",
+  "x": 220,
+  "y": 340,
+  "wires": [
+   [
+    "stregel"
+   ]
+  ]
+ },
+ {
+  "id": "stregel",
+  "type": "function",
+  "z": "st0000000000tab",
+  "name": "Stufe wählen",
+  "func": "// Gestufte Abgabe: wählt den Sollwert Netz nach Akkustand und Solarleistung.\n// Alle Werte hier oben anpassen, dann \"Übernahme (Deploy)\" klicken.\nconst K = {\n    voll:   { ab: 95, bis: 90, watt: 600 },   // Akkustand in %: Stufe beginnt ab, endet unter\n    sonne:  { ab: 300, bis: 200, watt: 500 }, // Solarleistung in W, Mittel über 5 Minuten\n    normal: { watt: 300 },\n    nacht:  { unter: 10, ende: 30, watt: 200 }, // Solarleistung in W\n    obergrenze: 600,     // mehr wird nie geschrieben\n    haltezeitMin: 5,     // so lange bleibt eine Stufe mindestens stehen\n    datenMaxAlterMin: 5, // ältere Messwerte gelten als fehlend\n    ersatzWatt: 200      // Abgabe ohne gültige Messwerte oder bei ausgeschalteter Regelung\n};\n\nconst jetzt = Date.now();\nif (msg.topic === 'ein' || msg.topic === 'aus') {\n    flow.set('st_aktiv', msg.topic === 'ein');\n    flow.set('st_seit', 0);\n}\nconst aktiv = flow.get('st_aktiv') !== false;\nconst soc = flow.get('st_soc'), pv = flow.get('st_pv');\nconst frisch = v => v && typeof v.w === 'number' && jetzt - v.t < K.datenMaxAlterMin * 60000;\n\n// Solarleistung glätten: Mittel der letzten fünf Minutenwerte\nlet reihe = flow.get('st_pvReihe') || [];\nif (frisch(pv)) { reihe.push(pv.w); }\nreihe = reihe.slice(-5);\nflow.set('st_pvReihe', reihe);\nconst pvMittel = reihe.length ? reihe.reduce((a, b) => a + b, 0) / reihe.length : null;\n\nlet stufe = flow.get('st_stufe') || 'normal';\nlet neu = stufe, grund = '';\nif (!aktiv) {\n    neu = 'fest'; grund = 'Regelung aus';\n} else if (!frisch(soc) || pvMittel === null) {\n    neu = 'ersatz'; grund = 'keine Messwerte';\n} else {\n    const warVoll = stufe === 'voll', warSonne = stufe === 'sonne', warNacht = stufe === 'nacht';\n    if (soc.w >= K.voll.ab || (warVoll && soc.w >= K.voll.bis)) { neu = 'voll'; }\n    else if (pvMittel >= K.sonne.ab || (warSonne && pvMittel >= K.sonne.bis)) { neu = 'sonne'; }\n    else if (pvMittel < K.nacht.unter || (warNacht && pvMittel < K.nacht.ende)) { neu = 'nacht'; }\n    else { neu = 'normal'; }\n    grund = 'Akku ' + Math.round(soc.w) + ' %, Solar ' + Math.round(pvMittel) + ' W';\n}\n\n// Haltezeit: Wechsel zwischen den Regelstufen erst nach Ablauf, Aus und Ersatz sofort\nconst seit = flow.get('st_seit') || 0;\nconst sofort = neu === 'fest' || neu === 'ersatz' || stufe === 'fest' || stufe === 'ersatz';\nif (neu !== stufe && !sofort && jetzt - seit < K.haltezeitMin * 60000) { neu = stufe; }\nif (neu !== stufe) { flow.set('st_stufe', neu); flow.set('st_seit', jetzt); }\n\nconst watt = Math.min(K.obergrenze, (K[neu] && K[neu].watt) || K.ersatzWatt);\nnode.status({ fill: neu === 'ersatz' ? 'red' : (neu === 'fest' ? 'grey' : 'green'), shape: 'dot',\n    text: neu + ': ' + watt + ' W (' + grund + ')' });\n\n// Für andere Abläufe (KindleDash) sichtbar machen\nglobal.set('abgabe', { stufe: neu, watt: watt, seit: flow.get('st_seit') || jetzt, aktiv: aktiv, zeit: jetzt });\n\n// Nur schreiben, wenn sich der Sollwert ändert. Das schont den Speicher des GX.\nif (flow.get('st_geschrieben') === -watt) { return null; }\nflow.set('st_geschrieben', -watt);\nmsg.payload = -watt;\nreturn msg;\n",
+  "outputs": 1,
+  "noerr": 0,
+  "initialize": "flow.set('st_geschrieben', undefined);",
+  "finalize": "",
+  "libs": [],
+  "x": 520,
+  "y": 280,
+  "wires": [
+   [
+    "stschreiben",
+    "stdebug"
+   ]
+  ]
+ },
+ {
+  "id": "stschreiben",
+  "type": "victron-output-settings",
+  "z": "st0000000000tab",
+  "service": "com.victronenergy.settings",
+  "path": "/Settings/CGwacs/AcPowerSetPoint",
+  "serviceObj": {
+   "service": "com.victronenergy.settings",
+   "name": "Venus settings"
+  },
+  "pathObj": {
+   "path": "/Settings/CGwacs/AcPowerSetPoint",
+   "type": "float",
+   "name": "ESS control loop setpoint (W)"
+  },
+  "name": "Sollwert Netz schreiben",
+  "onlyChanges": false,
+  "x": 820,
+  "y": 260,
+  "wires": []
+ },
+ {
+  "id": "stdebug",
+  "type": "debug",
+  "z": "st0000000000tab",
+  "name": "geschriebener Sollwert",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "payload",
+  "targetType": "msg",
+  "x": 820,
+  "y": 320,
+  "wires": []
+ }
+]
