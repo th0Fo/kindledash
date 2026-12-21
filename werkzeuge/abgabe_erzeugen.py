@@ -3,14 +3,16 @@
 Aufruf: python -I werkzeuge/abgabe_erzeugen.py node-red/gestufte-abgabe-flow.json
 
 Der Ablauf »Gestufte Abgabe« stellt im Steckerbetrieb den ESS-Sollwert Netz
-nach Akkustand und Solarleistung. Er schreibt nur diesen einen Wert und nur bei
-einem Stufenwechsel. Die Schwellen stehen als Konstanten K oben im Baustein
+nach Akkustand und Solarleistung. Er schreibt nur diesen einen Wert und nur,
+wenn er sich ändert. Ab Version 3 hat der Akku Vorrang: tagsüber lädt die Sonne
+zuerst den Akku, abgegeben wird bei vollem Akku, bei viel Sonne und nachts. Die Schwellen stehen als Konstanten K oben im Baustein
 »Stufe wählen«. Seinen Stand legt er im globalen Kontext ab (global 'abgabe'),
 dort liest ihn der Ablauf KindleDash.
 
 Vorgabe von Hand (ab Version 2): GET /kindledash/abgabe?watt=500 setzt eine
 Abgabe, die genau bis zum nächsten Stufenwechsel der Automatik gilt (höchstens
-24 Stunden), ?auto=1 hebt sie auf. Der Kindle schickt das über seinen Dienst.
+24 Stunden; Laden und Sonne zählen dabei als eine Stufe, sonst beendet schon
+eine Wolke die Vorgabe), ?auto=1 hebt sie auf. Der Kindle schickt das über seinen Dienst.
 Die Obergrenze gilt auch für die Vorgabe.
 
 Wichtig aus dem Betrieb am GX (20.12.2026): Lese-Bausteine (victron-input-*)
@@ -32,12 +34,16 @@ EINGAENGE = [
 MERKEN = "flow.set('st_{k}', {{ w: msg.payload, t: Date.now() }});\nreturn null;"
 
 STUFE_WAEHLEN = r"""// Gestufte Abgabe: wählt den Sollwert Netz nach Akkustand und Solarleistung.
+// Der Akku hat Vorrang: Tagsüber lädt die Sonne ihn zuerst voll.
 // Alle Werte hier oben anpassen, dann "Übernahme (Deploy)" klicken.
 const K = {
+    laden:  { watt: 0 },                      // Tag, Akku nicht voll: alles in den Akku
+    sonne:  { ab: 800, bis: 600, watt: 300 }, // Solarleistung in W, Mittel über 5 Minuten: Rest lädt weiter
     voll:   { ab: 95, bis: 90, watt: 600 },   // Akkustand in %: Stufe beginnt ab, endet unter
-    sonne:  { ab: 300, bis: 200, watt: 500 }, // Solarleistung in W, Mittel über 5 Minuten
-    normal: { watt: 300 },
-    nacht:  { unter: 10, ende: 30, watt: 200 }, // Solarleistung in W
+    nacht:  { unter: 10, ende: 30,            // Solarleistung in W
+              // Abgabe nach Akkustand in %, von oben nach unten
+              stufen: [{ ab: 70, watt: 400 }, { ab: 45, watt: 300 }, { ab: 0, watt: 200 }],
+              hysterese: 3 },
     obergrenze: 600,     // mehr wird nie geschrieben
     haltezeitMin: 5,     // so lange bleibt eine Stufe mindestens stehen
     datenMaxAlterMin: 5, // ältere Messwerte gelten als fehlend
@@ -60,7 +66,7 @@ reihe = reihe.slice(-5);
 flow.set('st_pvReihe', reihe);
 const pvMittel = reihe.length ? reihe.reduce((a, b) => a + b, 0) / reihe.length : null;
 
-let stufe = flow.get('st_stufe') || 'normal';
+let stufe = flow.get('st_stufe') || 'laden';
 let neu = stufe, grund = '';
 if (!aktiv) {
     neu = 'fest'; grund = 'Regelung aus';
@@ -68,28 +74,43 @@ if (!aktiv) {
     neu = 'ersatz'; grund = 'keine Messwerte';
 } else {
     const warVoll = stufe === 'voll', warSonne = stufe === 'sonne', warNacht = stufe === 'nacht';
-    if (soc.w >= K.voll.ab || (warVoll && soc.w >= K.voll.bis)) { neu = 'voll'; }
+    if (pvMittel < K.nacht.unter || (warNacht && pvMittel < K.nacht.ende)) { neu = 'nacht'; }
+    else if (soc.w >= K.voll.ab || (warVoll && soc.w >= K.voll.bis)) { neu = 'voll'; }
     else if (pvMittel >= K.sonne.ab || (warSonne && pvMittel >= K.sonne.bis)) { neu = 'sonne'; }
-    else if (pvMittel < K.nacht.unter || (warNacht && pvMittel < K.nacht.ende)) { neu = 'nacht'; }
-    else { neu = 'normal'; }
+    else { neu = 'laden'; }
     grund = 'Akku ' + Math.round(soc.w) + ' %, Solar ' + Math.round(pvMittel) + ' W';
 }
 
 // Haltezeit: Wechsel zwischen den Regelstufen erst nach Ablauf, Aus und Ersatz sofort
 const seit = flow.get('st_seit') || 0;
-const sofort = neu === 'fest' || neu === 'ersatz' || stufe === 'fest' || stufe === 'ersatz';
+const sofort = !K[neu] || !K[stufe];
 if (neu !== stufe && !sofort && jetzt - seit < K.haltezeitMin * 60000) { neu = stufe; }
 if (neu !== stufe) { flow.set('st_stufe', neu); flow.set('st_seit', jetzt); }
 
+// Abgabe der Automatik. Nachts richtet sie sich nach dem Akkustand: sinkt er unter eine
+// Schwelle, geht es eine Stufe tiefer, hinauf erst ein paar Prozent darüber.
+let auto = K[neu] ? K[neu].watt : K.ersatzWatt;
+if (neu === 'nacht') {
+    const n = K.nacht.stufen;
+    let i = stufe === 'nacht' ? flow.get('st_nachtStufe') : undefined;
+    if (i === undefined || !n[i]) { i = 0; }
+    while (i < n.length - 1 && soc.w < n[i].ab) { i++; }
+    while (i > 0 && soc.w >= n[i - 1].ab + K.nacht.hysterese) { i--; }
+    flow.set('st_nachtStufe', i);
+    auto = n[i].watt;
+}
+
 // Vorgabe von Hand: gilt genau bis die Automatik die Stufe wechselt, höchstens 24 Stunden,
-// und nur, solange die Regelung an ist
+// und nur, solange die Regelung an ist. Laden und Sonne zählen als eine Stufe, sonst
+// beendet schon eine Wolke die Vorgabe.
+const phase = s => s === 'laden' || s === 'sonne' ? 'tag' : s;
 let hand = flow.get('st_hand');
-if (hand && (!aktiv || neu !== hand.stufe || jetzt - hand.seit > 24 * 3600000)) {
+if (hand && (!aktiv || phase(neu) !== phase(hand.stufe) || jetzt - hand.seit > 24 * 3600000)) {
     flow.set('st_hand', null);
     hand = null;
 }
 
-const watt = Math.min(K.obergrenze, hand ? hand.watt : ((K[neu] && K[neu].watt) || K.ersatzWatt));
+const watt = Math.min(K.obergrenze, hand ? hand.watt : auto);
 node.status({ fill: neu === 'ersatz' ? 'red' : (neu === 'fest' ? 'grey' : (hand ? 'yellow' : 'green')), shape: 'dot',
     text: neu + ': ' + watt + ' W' + (hand ? ' von Hand' : '') + ' (' + grund + ')' });
 
@@ -98,9 +119,10 @@ global.set('abgabe', { stufe: neu, watt: watt, seit: flow.get('st_seit') || jetz
     hand: hand ? hand.watt : null, handSeit: hand ? hand.seit : null });
 
 // Nur schreiben, wenn sich der Sollwert ändert. Das schont den Speicher des GX.
-if (flow.get('st_geschrieben') === -watt) { return null; }
-flow.set('st_geschrieben', -watt);
-msg.payload = -watt;
+const soll = 0 - watt; // nicht -watt, das ergäbe bei 0 W eine negative Null
+if (flow.get('st_geschrieben') === soll) { return null; }
+flow.set('st_geschrieben', soll);
+msg.payload = soll;
 return msg;
 """
 
@@ -117,7 +139,7 @@ if (q.auto !== undefined) {
     if (flow.get('st_aktiv') === false) { antwort.fehler = 'Regelung aus'; }
     else if (!(w >= 0 && w <= 2000)) { antwort.fehler = 'watt fehlt oder ist unplausibel'; }
     else {
-        flow.set('st_hand', { watt: w, stufe: flow.get('st_stufe') || 'normal', seit: Date.now() });
+        flow.set('st_hand', { watt: w, stufe: flow.get('st_stufe') || 'laden', seit: Date.now() });
         antwort.ok = true; antwort.hand = w;
     }
 }
@@ -140,8 +162,8 @@ def inject(id_, name, topic, repeat, once, y):
 
 def knoten():
     k = [{"id": TAB, "type": "tab", "label": "Gestufte Abgabe", "disabled": False,
-          "info": "Stellt den Sollwert Netz (ESS) nach Akkustand und Solarleistung. Schreibt nur diesen "
-                  "einen Wert und nur bei einem Stufenwechsel. Werte oben im Baustein 'Stufe wählen' anpassen. "
+          "info": "Stellt den Sollwert Netz (ESS) nach Akkustand und Solarleistung. Version 3, der Akku hat Vorrang. "
+                  "Schreibt nur diesen einen Wert und nur, wenn er sich ändert. Werte oben im Baustein 'Stufe wählen' anpassen. "
                   "Eine Vorgabe von Hand vom Kindle gilt bis zum nächsten Stufenwechsel."}]
     for i, (s, pfad, name) in enumerate(EINGAENGE):
         ein, fn = "st%02dein" % i, "st%02dfn" % i

@@ -14,20 +14,31 @@ E-Ink-Dashboard auf einem Kindle Paperwhite 3 für das Victron-Hauskraftwerk.
 
 In den Einstellungen unter **Betrieb**, abgelegt bei den Anlagendaten (Vorgabe: Stecker).
 
-**Stecker**: Der MultiPlus hängt mit einem Schuko-Stecker an der Wand und gibt eine feste Leistung ins Haus ab. Ohne Netzzähler kennt der GX den Hausverbrauch nicht, statt dessen zeigt die Kachel die **Abgabe ins Haus** (minus Netzleistung am Stecker). Dazu Tagessummen (Abgabe, Solar, Prognose) und der Tagesverlauf von 0 bis 24 Uhr: Abgabe als Treppenlinie, Solar als dünne Linie, Prognose als Fläche, darüber die Stufen der »Gestuften Abgabe«. Die Restzeit gilt bis zur Mindestladung. Ist kein Netz am Stecker, steht in der Kopfzeile »Stecker getrennt seit …«, ohne Stromausfall-Ansicht.
+**Stecker**: Der MultiPlus hängt mit einem Schuko-Stecker an der Wand und gibt eine begrenzte Leistung ins Haus ab. Ohne Netzzähler kennt der GX den Hausverbrauch nicht, statt dessen zeigt die Kachel die **Abgabe ins Haus** (minus Netzleistung am Stecker). Dazu Tagessummen (Abgabe, Solar, Prognose) und der Tagesverlauf von 0 bis 24 Uhr: Abgabe als Treppenlinie, Solar als dünne Linie, Prognose als Fläche, darüber die Stufen der »Gestuften Abgabe«. Die Restzeit gilt bis zur Mindestladung. Ist kein Netz am Stecker, steht in der Kopfzeile »Stecker getrennt seit …«, ohne Stromausfall-Ansicht.
 
 **Notstrom**: die bisherige Ansicht mit Hausverbrauch, Stromausfall und Reichweite. Gilt wieder, sobald Netzzähler und Notstrombereich angeschlossen sind.
 
 Die Tagessummen rechnet der Kindle aus den Verlaufspunkten des Ablaufs (alle 5 Minuten ein Mittelwert). Nach einem Neustart von Node-RED fehlt der Verlauf bis dahin.
 
-**Abgabe von Hand**: Ein Tipp auf die Kachel »Abgabe ins Haus« oder die Stufe in der Kopfzeile öffnet die Wahl von 0 bis 600 W. Die Vorgabe gilt bis zum nächsten Stufenwechsel der Automatik (höchstens 24 Stunden), dann regelt wieder die Gestufte Abgabe. »Automatik« hebt sie vorher auf. Die Kopfzeile zeigt »Von Hand: … W«. Der Weg: App → Signaldatei → `dienst.sh` → `GET https://GX:1881/kindledash/abgabe?watt=…` → Gestufte Abgabe. An der Mindestladung pausiert ESS die Abgabe trotzdem.
+**Stufen** (Gestufte Abgabe ab Version 3): Der Akku hat Vorrang.
+
+| Stufe | Wann | Abgabe |
+|---|---|---|
+| Laden | Tag, Akku unter 95 % | 0 W, alles in den Akku |
+| Sonne | Tag, Akku unter 95 %, Solar ab 800 W (bis unter 600 W) | 300 W, der Rest lädt |
+| Voll | Tag, Akku ab 95 % (bis unter 90 %) | 600 W |
+| Nacht | Solar unter 10 W (bis 30 W) | 400 W ab 70 % Akkustand, 300 W ab 45 %, darunter 200 W |
+
+Die Schwellen gelten für drei und für fünf Module. Kommen Module dazu, reicht die neue Anzahl in der Einrichtung am Kindle, sie bestimmt nur die Prognose. Die Schwellen stehen in Node-RED im Baustein »Stufe wählen«.
+
+**Abgabe von Hand**: Ein Tipp auf die Kachel »Abgabe ins Haus« oder die Stufe in der Kopfzeile öffnet die Wahl von 0 bis 600 W. Die Vorgabe gilt bis zum nächsten Stufenwechsel der Automatik (höchstens 24 Stunden), dann regelt wieder die Gestufte Abgabe. Laden und Sonne zählen dabei als eine Stufe, sonst beendet schon eine Wolke die Vorgabe. »Automatik« hebt sie vorher auf. Die Kopfzeile zeigt »Von Hand: … W«. Der Weg: App → Signaldatei → `dienst.sh` → `GET https://GX:1881/kindledash/abgabe?watt=…` → Gestufte Abgabe. An der Mindestladung pausiert ESS die Abgabe trotzdem.
 
 ## Node-RED auf dem GX
 
 | Datei | Ablauf | Schreibt |
 |---|---|---|
 | `node-red/kindledash-flow.json` | KindleDash, Version 3: `GET /kindledash/werte` mit Stufe, Sollwert, Vorgabe von Hand, Verlauf | nichts |
-| `node-red/gestufte-abgabe-flow.json` | Gestufte Abgabe, Version 2: Sollwert Netz nach Akkustand und Solarleistung, `GET /kindledash/abgabe` für die Vorgabe von Hand | `/Settings/CGwacs/AcPowerSetPoint`, nur bei Wechsel des Sollwerts |
+| `node-red/gestufte-abgabe-flow.json` | Gestufte Abgabe, Version 3: Sollwert Netz nach Akkustand und Solarleistung, Akku zuerst, `GET /kindledash/abgabe` für die Vorgabe von Hand | `/Settings/CGwacs/AcPowerSetPoint`, nur bei Wechsel des Sollwerts |
 
 Beide werden aus `werkzeuge/flow_erzeugen.py` und `werkzeuge/abgabe_erzeugen.py` erzeugt, nicht von Hand ändern. Lese-Bausteine vertragen den Dienst mit `/0`, Schreib-Bausteine nicht (sie zeigen dann »disconnected«).
 

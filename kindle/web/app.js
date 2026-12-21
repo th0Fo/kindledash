@@ -15,7 +15,7 @@
   var MIN_SOC_STECKER = 20;
 
   // Stufen des Node-RED-Ablaufs »Gestufte Abgabe«
-  var STUFEN = { voll: "Voll", sonne: "Sonne", normal: "Normal", nacht: "Nacht", ersatz: "Ersatzwert", fest: "Regelung aus" };
+  var STUFEN = { voll: "Voll", laden: "Laden", sonne: "Sonne", normal: "Normal", nacht: "Nacht", ersatz: "Ersatzwert", fest: "Regelung aus" };
 
   // Der Dienst auf dem Kindle (dienst.sh) legt die Werte vom GX hier ab
   var WERTE_DATEI = "file:///tmp/kindledash/werte.js";
@@ -139,6 +139,8 @@
     if (stecker()) {
       if (daten.netz === "aus") { return "getrennt"; }
       var abgabe = daten.netzW !== null ? -daten.netzW : 0;
+      // in der Stufe Laden sind 0 W gewollt, das ist keine Pause
+      if (daten.stufe === "laden" && !daten.hand) { return "abgabe"; }
       return daten.soc <= steckerGrenze() + 0.5 && abgabe < 30 ? "pausiert" : "abgabe";
     }
     if (daten.netz === "aus") { return anlage.netzAngeschlossen || einstellungen.quelle === "demo-ausfall" ? "netzausfall" : "insel"; }
@@ -310,26 +312,27 @@
   // Steckerbetrieb: der Tag ab Mitternacht in 5-Minuten-Schritten nach den Regeln der Gestuften Abgabe
   function demoSteckerTag(jetzt, getrennt) {
     var mitternacht = new Date(jetzt.getFullYear(), jetzt.getMonth(), jetzt.getDate()).getTime();
-    var WATT = { voll: 600, sonne: 500, normal: 300, nacht: 200 };
+    var WATT = { voll: 600, sonne: 300, laden: 0 }, watt = 0;
     var soc = 88, stufe = "nacht", seit = mitternacht, netzSeit = jetzt.getTime() - 35 * 60000;
     var verlauf = [], t, i = 0, pv = 0, abgabe = 0, akku = 0, neu, pause = false;
     for (t = mitternacht; t <= jetzt.getTime(); t += 300000, i++) {
       pv = demoSonne(new Date(t + 150000), demoZufall(i));
-      if (soc >= 95 || (stufe === "voll" && soc >= 90)) { neu = "voll"; }
-      else if (pv >= 300 || (stufe === "sonne" && pv >= 200)) { neu = "sonne"; }
-      else if (pv < 10 || (stufe === "nacht" && pv < 30)) { neu = "nacht"; }
-      else { neu = "normal"; }
+      if (pv < 10 || (stufe === "nacht" && pv < 30)) { neu = "nacht"; }
+      else if (soc >= 95 || (stufe === "voll" && soc >= 90)) { neu = "voll"; }
+      else if (pv >= 800 || (stufe === "sonne" && pv >= 600)) { neu = "sonne"; }
+      else { neu = "laden"; }
       if (neu !== stufe) { stufe = neu; seit = t; }
       // wie ESS: an der Untergrenze Pause, weiter erst ein paar Prozent darüber
       if (soc <= MIN_SOC_STECKER) { pause = true; } else if (soc >= MIN_SOC_STECKER + 3) { pause = false; }
-      abgabe = pause ? 0 : WATT[stufe];
+      watt = stufe === "nacht" ? (soc >= 70 ? 400 : (soc >= 45 ? 300 : 200)) : WATT[stufe];
+      abgabe = pause ? 0 : watt;
       if (getrennt && t >= netzSeit) { abgabe = 0; }
       akku = pv - abgabe - 15;
       if (akku > 0 && soc >= 100) { akku = 0; }
       soc = Math.max(0, Math.min(100, soc + akku * (5 / 60) / (AKKU_KWH * 1000) * 100));
       verlauf.push([t, abgabe, pv, stufe]);
     }
-    return { soc: soc, stufe: stufe, seit: seit, abgabe: abgabe, pv: pv, akku: akku, verlauf: verlauf, netzSeit: netzSeit };
+    return { soc: soc, stufe: stufe, watt: watt, pause: pause, seit: seit, abgabe: abgabe, pv: pv, akku: akku, verlauf: verlauf, netzSeit: netzSeit };
   }
 
   function demoSchritt() {
@@ -345,14 +348,14 @@
       daten.netzSeit = ausfall ? tag.netzSeit : null;
       daten.minSoc = MIN_SOC_STECKER;
       daten.stufe = tag.stufe;
-      daten.stufeW = { voll: 600, sonne: 500, normal: 300, nacht: 200 }[tag.stufe];
+      daten.stufeW = tag.watt;
       daten.regelung = true;
       daten.verlauf = tag.verlauf;
       // Vorgabe von Hand in der Demo: gilt wie auf dem GX bis zum nächsten Stufenwechsel
-      if (demoHand && demoHand.stufe !== tag.stufe) { demoHand = null; }
+      if (demoHand && stufenPhase(demoHand.stufe) !== stufenPhase(tag.stufe)) { demoHand = null; }
       daten.hand = demoHand ? demoHand.watt : null;
       // an der Mindestladung pausiert ESS die Abgabe auch bei einer Vorgabe von Hand
-      if (demoHand && !ausfall && tag.abgabe > 0) {
+      if (demoHand && !ausfall && !tag.pause) {
         daten.netzW = -demoHand.watt;
         daten.akkuW = Math.round(tag.pv - demoHand.watt - 15);
       }
@@ -392,6 +395,9 @@
   // zum nächsten Stufenwechsel der Automatik. Die Demo spielt das nur nach.
 
   var demoHand = null, abgabeWahl = null, abgabeWarten = null;
+
+  // Laden und Sonne zählen für die Vorgabe als eine Stufe, sonst beendet schon eine Wolke sie
+  function stufenPhase(s) { return s === "laden" || s === "sonne" ? "tag" : s; }
 
   function stufeText() {
     return daten.stufe ? "Stufe " + (STUFEN[daten.stufe] || daten.stufe) +
