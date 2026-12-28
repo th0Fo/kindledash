@@ -15,7 +15,8 @@
   var MIN_SOC_STECKER = 20;
 
   // Stufen des Node-RED-Ablaufs »Gestufte Abgabe«
-  var STUFEN = { voll: "Voll", laden: "Laden", sonne: "Sonne", normal: "Normal", nacht: "Nacht", ersatz: "Ersatzwert", fest: "Regelung aus" };
+  var STUFEN = { voll: "Voll", laden: "Laden", sonne: "Sonne", durchleiten: "Durchleiten", netzladen: "Netzladen",
+    vollhalten: "Voll halten", normal: "Normal", nacht: "Nacht", ersatz: "Ersatzwert", fest: "Regelung aus" };
 
   // Der Dienst auf dem Kindle (dienst.sh) legt die Werte vom GX hier ab
   var WERTE_DATEI = "file:///tmp/kindledash/werte.js";
@@ -48,7 +49,8 @@
 
   // Was gerade angezeigt wird, aus der Anlage oder aus der Demo
   var daten = { soc: 0, akkuW: 0, pvW: 0, hausW: 0, netzW: null, netz: null, netzSeit: null, minSoc: null,
-    stufe: null, stufeW: null, regelung: null, verlauf: null, hand: null };
+    stufe: null, stufeW: null, regelung: null, verlauf: null, hand: null,
+    saison: null, vollhalten: null };
   var werte = { letzte: null, letzteFrisch: 0, gx: "", fehler: "Dienst läuft nicht" };
   var demo = null;
 
@@ -140,7 +142,7 @@
       if (daten.netz === "aus") { return "getrennt"; }
       var abgabe = daten.netzW !== null ? -daten.netzW : 0;
       // in der Stufe Laden sind 0 W gewollt, das ist keine Pause
-      if (daten.stufe === "laden" && !daten.hand) { return "abgabe"; }
+      if (/^(laden|durchleiten|netzladen|vollhalten)$/.test(daten.stufe || "") && daten.hand === null) { return "abgabe"; }
       return daten.soc <= steckerGrenze() + 0.5 && abgabe < 30 ? "pausiert" : "abgabe";
     }
     if (daten.netz === "aus") { return anlage.netzAngeschlossen || einstellungen.quelle === "demo-ausfall" ? "netzausfall" : "insel"; }
@@ -214,9 +216,7 @@
       $("status").innerHTML = icon("stecker") + "Abgabe pausiert";
     } else if (z === "abgabe") {
       // ohne den Ablauf »Gestufte Abgabe« (oder mit dem Ablauf Version 1) fehlt die Stufe
-      $("status").innerHTML = icon("stecker") + (daten.hand !== null ? "Von Hand: " + daten.hand + " W" :
-        (daten.stufe ? "Stufe " + (STUFEN[daten.stufe] || daten.stufe) +
-          (daten.stufeW !== null ? ", " + daten.stufeW + " W" : "") : "Abgabe ins Haus"));
+      $("status").innerHTML = icon("stecker") + steckerStatus();
     } else if (z === "netzausfall") {
       $("status").innerHTML = icon("stecker-aus") + "Stromausfall" + (daten.netzSeit ? " seit " + uhrzeit(daten.netzSeit) : "");
     } else if (z === "insel") {
@@ -227,6 +227,21 @@
       $("status").innerHTML = icon("stecker") + "Stromnetz verbunden";
     }
     $("laden-knopf").className = "knopf-icon" + (netzladung ? " aktiv" : "");
+  }
+
+  // Kopfzeile im Steckerbetrieb: Betriebsart und Stufe
+  function steckerStatus() {
+    if (daten.hand !== null) { return "Von Hand: " + daten.hand + " W"; }
+    if (!daten.stufe) { return "Abgabe ins Haus"; }
+    if (daten.stufe === "netzladen") { return "Winter, lädt aus dem Netz"; }
+    if (daten.stufe === "vollhalten") { return "Winter, Akku bleibt voll"; }
+    if (daten.stufe === "durchleiten") {
+      // mehr als die Sonne hergibt: der Akku baut einen Überschuss ab
+      return daten.stufeW > daten.pvW * 0.9 + 40 ? "Winter, Akku gibt " + daten.stufeW + " W ab" :
+        "Winter, leitet " + (daten.stufeW || 0) + " W durch";
+    }
+    return (daten.saison === "sommer" ? "Sommer, " : "Stufe ") + (STUFEN[daten.stufe] || daten.stufe) +
+      (daten.stufeW !== null ? ", " + daten.stufeW + " W" : "");
   }
 
   function uhrzeit(ms) {
@@ -285,6 +300,27 @@
     daten.regelung = typeof w.regelung === "boolean" ? w.regelung : null;
     daten.verlauf = w.verlauf && w.verlauf.length !== undefined ? w.verlauf : null;
     daten.hand = typeof w.hand === "number" ? Math.round(w.hand) : null;
+    // ab Gestufte Abgabe Version 4 und KindleDash-Ablauf Version 4
+    daten.saison = w.saison === "sommer" || w.saison === "winter" ? w.saison : null;
+    daten.vollhalten = typeof w.vollhalten === "boolean" ? w.vollhalten : null;
+    vollMerken();
+  }
+
+  // Ein Akku, der lange nicht voll war, zeigt seinen Ladestand ungenau. Wann er zuletzt voll war,
+  // merkt sich der Kindle; ohne Eintrag zählt er ab dem ersten Wert.
+  function vollMerken() {
+    var jetzt = new Date().getTime(), alt;
+    try {
+      alt = +localStorage.getItem("kindledash.zuletztVoll") || 0;
+      if (daten.soc >= 99 || !alt) { localStorage.setItem("kindledash.zuletztVoll", String(jetzt)); }
+    } catch (e) { /* nicht kritisch */ }
+  }
+
+  function tageNichtVoll() {
+    if (einstellungen.quelle !== "anlage") { return 0; }
+    var t = 0;
+    try { t = +localStorage.getItem("kindledash.zuletztVoll") || 0; } catch (e) { return 0; }
+    return t ? Math.floor((new Date().getTime() - t) / 86400000) : 0;
   }
 
   // --- Demo ------------------------------------------------------------------
@@ -310,24 +346,39 @@
   }
 
   // Steckerbetrieb: der Tag ab Mitternacht in 5-Minuten-Schritten nach den Regeln der Gestuften Abgabe
-  function demoSteckerTag(jetzt, getrennt) {
+  function demoSteckerTag(jetzt, getrennt, winter, vollSeit) {
     var mitternacht = new Date(jetzt.getFullYear(), jetzt.getMonth(), jetzt.getDate()).getTime();
     var WATT = { voll: 600, sonne: 300, laden: 0 }, watt = 0;
-    var soc = 88, stufe = "nacht", seit = mitternacht, netzSeit = jetzt.getTime() - 35 * 60000;
+    var soc = winter ? 24 : 88, stufe = winter ? "durchleiten" : "nacht", seit = mitternacht, netzSeit = jetzt.getTime() - 35 * 60000;
+    var dl = 0, abbau = false;
     var verlauf = [], t, i = 0, pv = 0, abgabe = 0, akku = 0, neu, pause = false;
     for (t = mitternacht; t <= jetzt.getTime(); t += 300000, i++) {
       pv = demoSonne(new Date(t + 150000), demoZufall(i));
-      if (pv < 10 || (stufe === "nacht" && pv < 30)) { neu = "nacht"; }
+      if (vollSeit && t >= vollSeit) { neu = soc >= 99 ? "vollhalten" : "netzladen"; }
+      else if (winter) { neu = "durchleiten"; }
+      else if (pv < 10 || (stufe === "nacht" && pv < 30)) { neu = "nacht"; }
       else if (soc >= 95 || (stufe === "voll" && soc >= 90)) { neu = "voll"; }
       else if (pv >= 800 || (stufe === "sonne" && pv >= 600)) { neu = "sonne"; }
       else { neu = "laden"; }
       if (neu !== stufe) { stufe = neu; seit = t; }
       // wie ESS: an der Untergrenze Pause, weiter erst ein paar Prozent darüber
       if (soc <= MIN_SOC_STECKER) { pause = true; } else if (soc >= MIN_SOC_STECKER + 3) { pause = false; }
-      watt = stufe === "nacht" ? (soc >= 70 ? 400 : (soc >= 45 ? 300 : 200)) : WATT[stufe];
-      abgabe = pause ? 0 : watt;
+      watt = stufe === "nacht" ? (soc >= 70 ? 400 : (soc >= 45 ? 300 : 200)) : (WATT[stufe] || 0);
+      if (stufe === "durchleiten") {
+        // wie auf dem GX: Solar mal 0,9 minus 15 W in 50-W-Schritten, ein Überschuss im Akku geht mit 200 W ab
+        var roh = Math.max(0, Math.min(600, pv * 0.9 - 15));
+        if (Math.abs(roh - dl) >= 35) { dl = Math.round(roh / 50) * 50; }
+        if (soc > MIN_SOC_STECKER + 5) { abbau = true; } else if (soc <= MIN_SOC_STECKER + 2) { abbau = false; }
+        watt = abbau ? Math.max(dl, 200) : dl;
+      }
+      abgabe = pause && stufe !== "durchleiten" ? 0 : watt;
+      // an der Mindestladung leitet ESS nur noch durch, was die Sonne liefert
+      if (pause && stufe === "durchleiten") { abgabe = Math.min(watt, Math.max(0, Math.round(pv - 15))); }
       if (getrennt && t >= netzSeit) { abgabe = 0; }
       akku = pv - abgabe - 15;
+      // Akku voll halten: lädt mit rund 700 W aus dem Netz, voll hält er nur
+      if (stufe === "netzladen") { akku = 700; abgabe = -(700 - pv + 15); }
+      if (stufe === "vollhalten") { akku = 0; abgabe = Math.min(0, pv - 15); }
       if (akku > 0 && soc >= 100) { akku = 0; }
       soc = Math.max(0, Math.min(100, soc + akku * (5 / 60) / (AKKU_KWH * 1000) * 100));
       verlauf.push([t, abgabe, pv, stufe]);
@@ -338,7 +389,8 @@
   function demoSchritt() {
     var jetzt = new Date(), ausfall = einstellungen.quelle === "demo-ausfall";
     if (stecker()) {
-      var tag = demoSteckerTag(jetzt, ausfall);
+      var winter = demoBetrieb !== "sommer";
+      var tag = demoSteckerTag(jetzt, ausfall, winter, demoBetrieb === "voll" ? demoVollSeit : 0);
       daten.soc = Math.round(tag.soc);
       daten.akkuW = Math.round(tag.akku);
       daten.pvW = tag.pv;
@@ -351,6 +403,8 @@
       daten.stufeW = tag.watt;
       daten.regelung = true;
       daten.verlauf = tag.verlauf;
+      daten.saison = winter ? "winter" : "sommer";
+      daten.vollhalten = demoBetrieb === "voll";
       // Vorgabe von Hand in der Demo: gilt wie auf dem GX bis zum nächsten Stufenwechsel
       if (demoHand && stufenPhase(demoHand.stufe) !== stufenPhase(tag.stufe)) { demoHand = null; }
       daten.hand = demoHand ? demoHand.watt : null;
@@ -388,13 +442,26 @@
     daten.regelung = null;
     daten.verlauf = null;
     daten.hand = null;
+    daten.saison = null;
+    daten.vollhalten = null;
   }
 
   // --- Abgabe von Hand (Steckerbetrieb) ----------------------------------------
   // Die Vorgabe geht über den Dienst an die Gestufte Abgabe auf dem GX und gilt dort bis
   // zum nächsten Stufenwechsel der Automatik. Die Demo spielt das nur nach.
 
-  var demoHand = null, abgabeWahl = null, abgabeWarten = null;
+  var demoHand = null, abgabeWahl = null, abgabeWarten = null, betriebWahl = null;
+  // Betriebsart der Demo: #sommer, #winter, sonst der Monat wie auf dem GX (November bis Februar Winter)
+  var demoBetrieb = /[#&]sommer/.test(location.hash) ? "sommer" : (/[#&]winter/.test(location.hash) ? "winter" :
+    ([10, 11, 0, 1].indexOf(new Date().getMonth()) >= 0 ? "winter" : "sommer"));
+  // Testansicht #netzladen: Akku wird seit drei Stunden aus dem Netz geladen
+  var demoVollSeit = /[#&]netzladen/.test(location.hash) ? Math.floor(new Date().getTime() / 300000 - 36) * 300000 : 0;
+  if (demoVollSeit) { demoBetrieb = "voll"; }
+
+  function betriebJetzt() {
+    if (!daten.saison) { return null; }
+    return daten.saison === "winter" && daten.vollhalten ? "voll" : daten.saison;
+  }
 
   // Laden und Sonne zählen für die Vorgabe als eine Stufe, sonst beendet schon eine Wolke sie
   function stufenPhase(s) { return s === "laden" || s === "sonne" ? "tag" : s; }
@@ -405,35 +472,77 @@
   }
 
   function dialogAbgabe(meldung) {
-    var s = stufeText(), kinder = $("abgabe-wahl").getElementsByTagName("div"), i;
-    $("abgabe-text").innerHTML = daten.hand !== null ?
-      "Von Hand: " + daten.hand + " W. Beim nächsten Stufenwechsel übernimmt wieder die Automatik" + (s ? ", jetzt " + s : "") + "." :
-      (s ? "Automatik: " + s + ". " : "") + "Eine Vorgabe gilt bis zum nächsten Stufenwechsel.";
-    if (abgabeWahl === null) { abgabeWahl = daten.hand !== null ? daten.hand : (daten.stufeW !== null ? daten.stufeW : 300); }
-    for (i = 0; i < kinder.length; i++) { kinder[i].className = +kinder[i].getAttribute("data-abgabe") === abgabeWahl ? "an" : ""; }
+    var s = stufeText(), kinder = $("abgabe-wahl").getElementsByTagName("div"), i, tage = tageNichtVoll();
+    var b = betriebWahl || betriebJetzt(), voll = b === "voll";
+    $("abgabe-text").innerHTML = voll ? (daten.vollhalten ? steckerStatus() + "." : "Lädt den Akku aus dem Netz voll und hält ihn voll, bis du wieder Winter wählst.") :
+      (daten.hand !== null ?
+        "Von Hand: " + daten.hand + " W. Beim nächsten Stufenwechsel übernimmt wieder die Automatik" + (s ? ", jetzt " + s : "") + "." :
+        (s ? "Automatik: " + steckerStatus() + ". " : "") + "Eine Vorgabe gilt bis zum nächsten Stufenwechsel.") +
+      (tage >= 30 && !daten.vollhalten ? " Der Akku war seit " + tage + " Tagen nicht voll, einmal voll laden ist empfohlen." : "");
+    // Betriebsart erst ab Gestufte Abgabe Version 4
+    kinder = $("betrieb-wahl").getElementsByTagName("div");
+    for (i = 0; i < kinder.length; i++) { kinder[i].className = (kinder[i].getAttribute("data-betrieb") === b ? "an" : "") + (i === 2 ? " zwei" : ""); }
+    $("betrieb-wahl").className = "segment betrieb-wahl" + (b ? "" : " weg");
+    // eine Vorgabe von Hand gibt es nicht, solange der Akku voll gehalten wird
+    kinder = $("abgabe-wahl").getElementsByTagName("div");
+    var zeige = abgabeWahl !== null ? abgabeWahl : (daten.hand !== null ? daten.hand : daten.stufeW);
+    for (i = 0; i < kinder.length; i++) { kinder[i].className = +kinder[i].getAttribute("data-abgabe") === zeige ? "an" : ""; }
+    $("abgabe-wahl").className = "segment wahl" + (voll ? " weg" : "");
+    $("abgabe-einheit").className = "wahl-einheit" + (voll ? " weg" : "");
     $("abgabe-status").innerHTML = meldung || "";
-    $("abgabe-auto").className = "knopf" + (daten.hand !== null ? "" : " weg");
+    $("abgabe-auto").className = "knopf" + (daten.hand !== null && !voll ? "" : " weg");
   }
 
-  // ziel: Watt oder null für »Automatik«
-  function abgabeSenden(ziel) {
+  // Was »Übernehmen« schickt: zuerst die Betriebsart, dann die Vorgabe von Hand, nur was geändert wurde
+  function abgabeUebernehmen() {
+    var jetzt = betriebJetzt(), b = betriebWahl && betriebWahl !== jetzt ? betriebWahl : null;
+    var w = abgabeWahl !== null && (betriebWahl || jetzt) !== "voll" ? abgabeWahl : null;
+    if (b === null && w === null) { schliesseAlle(); return; }
     if (einstellungen.quelle !== "anlage") {
-      demoHand = ziel === null ? null : { watt: ziel, stufe: daten.stufe };
+      if (b) {
+        demoBetrieb = b;
+        demoVollSeit = b === "voll" ? Math.floor(new Date().getTime() / 300000) * 300000 : 0;
+        demoHand = null;
+        demoSchritt();
+      }
+      // die Vorgabe gilt ab der Stufe, die nach dem Wechsel der Betriebsart gilt
+      if (w !== null) { demoHand = { watt: w, stufe: daten.stufe }; }
       schliesseAlle();
       demoSchritt();
       alles();
       return;
     }
-    befehl("abgabe-" + (ziel === null ? "auto" : ziel));
+    // von »voll halten« auf Winter heißt nur: Vollhalten aus, sonst die gewählte Betriebsart
+    if (b) { befehl(b === "winter" && jetzt === "voll" ? "vollhalten-aus" : "betrieb-" + b); }
+    if (w !== null) { befehl("abgabe-" + w); }
+    warteAufGx(function () {
+      return (b === null || betriebJetzt() === b) && (w === null || daten.hand === w);
+    });
+  }
+
+  // »Automatik«: hebt die Vorgabe von Hand auf
+  function abgabeAutomatik() {
+    if (einstellungen.quelle !== "anlage") {
+      demoHand = null;
+      schliesseAlle();
+      demoSchritt();
+      alles();
+      return;
+    }
+    befehl("abgabe-auto");
+    warteAufGx(function () { return daten.hand === null; });
+  }
+
+  // der Dienst holt nach dem Befehl gleich frische Werte, die App fragt alle zwei Sekunden nach
+  function warteAufGx(bestaetigt) {
     dialogAbgabe("Wird an den GX übertragen");
     var versuche = 0;
     if (abgabeWarten) { clearInterval(abgabeWarten); }
-    // der Dienst holt nach dem Befehl gleich frische Werte, die App fragt alle zwei Sekunden nach
     abgabeWarten = setInterval(function () {
       versuche++;
       werteHolen(function () {
         anlageWerte();
-        if (daten.hand === ziel) {
+        if (bestaetigt()) {
           clearInterval(abgabeWarten); abgabeWarten = null;
           schliesseAlle();
           alles();
@@ -613,6 +722,8 @@
     if (stecker()) {
       var unten = steckerGrenze();
       if (zustand() === "pausiert") { return "Abgabe pausiert bei " + Math.round(unten) + " %"; }
+      if (daten.stufe === "vollhalten") { return "wird voll gehalten"; }
+      if (tageNichtVoll() >= 30 && !(w > 30)) { return "seit " + tageNichtVoll() + " Tagen nicht voll"; }
       if (w > 30 && daten.soc < 100) { return "voll in etwa " + dauer((100 - daten.soc) / 100 * AKKU_KWH * 1000 / w); }
       // ohne Netz am Stecker gibt der Akku nichts ab, eine Reichweite gibt es dann nicht
       if (w < -30 && daten.netz !== "aus") {
@@ -822,18 +933,27 @@
     for (i = 0; i < punkte.length; i++) { spitze = Math.max(spitze, punkte[i][1], punkte[i][2] || 0); }
     for (s = 0; s < 24; s++) { spitze = Math.max(spitze, st[s] || 0); }
     spitze = Math.ceil(spitze * 1.1 / 200) * 200;
+    // Laden aus dem Netz (Akku voll halten) zählt als negative Abgabe und liegt unter der Nulllinie
+    var tief = 0;
+    for (i = 0; i < punkte.length; i++) { tief = Math.min(tief, punkte[i][1]); }
+    tief = tief < 0 ? -Math.ceil(-tief * 1.1 / 200) * 200 : 0;
     function x(h) { return (h / 24 * W).toFixed(1); }
-    function y(w) { return (unten - Math.max(0, w) / spitze * (unten - oben)).toFixed(1); }
+    function y(w) { return (unten - (Math.max(tief, w) - tief) / (spitze - tief) * (unten - oben)).toFixed(1); }
     function stunde(t) { return (t - mitternacht) / 3600000; }
+    var null0 = y(0);
 
     var svg = "";
     if (prognose) {
       // Open-Meteo gibt den Mittelwert der vorangegangenen Stunde, also eine halbe Stunde früher zeichnen
-      var f = "M0 " + unten;
+      var f = "M0 " + null0;
       for (s = 0; s <= 24; s++) { f += " L" + x(Math.max(0, s - 0.5)) + " " + y(st[s] || 0); }
-      svg += '<path class="sv-flaeche" d="' + f + " L" + W + " " + unten + ' Z" stroke-width="2"/>';
+      svg += '<path class="sv-flaeche" d="' + f + " L" + W + " " + null0 + ' Z" stroke-width="2"/>';
     }
-    svg += '<line class="sv-achse" x1="0" y1="' + unten + '" x2="' + W + '" y2="' + unten + '" stroke-width="2"/>';
+    svg += '<line class="sv-achse" x1="0" y1="' + null0 + '" x2="' + W + '" y2="' + null0 + '" stroke-width="2"/>';
+    if (tief < 0) {
+      svg += '<line class="sv-achse" x1="0" y1="' + unten + '" x2="' + W + '" y2="' + unten + '" stroke-width="1"/>' +
+        '<text class="sv-text" x="4" y="' + (unten - 6) + '" font-size="20">' + tief + " W</text>";
+    }
 
     // Solar als dünne Linie, Lücken über zehn Minuten bleiben offen
     var pfad = "", vor = null;
@@ -932,7 +1052,7 @@
     if (id === "dialog-laden") { dialogLaden(); }
     if (id === "dialog-einstellungen") { segmente(); versionKnopf(); }
     if (id === "dialog-update") { dialogUpdate(); }
-    if (id === "dialog-abgabe") { abgabeWahl = null; dialogAbgabe(); }
+    if (id === "dialog-abgabe") { abgabeWahl = null; betriebWahl = null; dialogAbgabe(); }
     $(id).className = "dialog offen";
     koerperKlasse();
   }
@@ -953,6 +1073,8 @@
     kurve();
     tagesverlauf();
     woche();
+    // offenes Fenster »Abgabe ins Haus« mit frischen Werten, die Wahl bleibt stehen
+    if ($("dialog-abgabe").className === "dialog offen" && !abgabeWarten) { dialogAbgabe(); }
   }
 
   // --- Einrichtungsassistent -------------------------------------------------
@@ -1197,8 +1319,9 @@
       if ((t.id === "haus-block" || t.id === "status") && stecker() &&
           (zustand() === "abgabe" || zustand() === "pausiert")) { oeffne("dialog-abgabe"); return; }
       if (t.getAttribute && t.getAttribute("data-abgabe")) { abgabeWahl = +t.getAttribute("data-abgabe"); dialogAbgabe(); return; }
-      if (t.id === "abgabe-setzen") { abgabeSenden(abgabeWahl); return; }
-      if (t.id === "abgabe-auto") { abgabeSenden(null); return; }
+      if (t.getAttribute && t.getAttribute("data-betrieb")) { betriebWahl = t.getAttribute("data-betrieb"); dialogAbgabe(); return; }
+      if (t.id === "abgabe-setzen") { abgabeUebernehmen(); return; }
+      if (t.id === "abgabe-auto") { abgabeAutomatik(); return; }
       if (t.id === "einstellungen-knopf") { oeffne("dialog-einstellungen"); return; }
       if (t.id === "beenden") { zumKindle(); return; }
       if (t.id === "version-knopf") {

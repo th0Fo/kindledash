@@ -4,7 +4,7 @@
   "type": "tab",
   "label": "Gestufte Abgabe",
   "disabled": false,
-  "info": "Stellt den Sollwert Netz (ESS) nach Akkustand und Solarleistung. Version 3, der Akku hat Vorrang. Schreibt nur diesen einen Wert und nur, wenn er sich ändert. Werte oben im Baustein 'Stufe wählen' anpassen. Eine Vorgabe von Hand vom Kindle gilt bis zum nächsten Stufenwechsel."
+  "info": "Stellt den Sollwert Netz (ESS) nach Akkustand und Solarleistung. Version 4: Sommer (Akku hat Vorrang) und Winter (Sonne durchleiten), dazu Akku voll halten. Schreibt nur diesen einen Wert und nur, wenn er sich ändert. Werte oben im Baustein 'Stufe wählen' anpassen. Eine Vorgabe von Hand vom Kindle gilt bis zum nächsten Stufenwechsel."
  },
  {
   "id": "st00ein",
@@ -167,8 +167,8 @@
   "type": "function",
   "z": "st0000000000tab",
   "name": "Stufe wählen",
-  "func": "// Gestufte Abgabe: wählt den Sollwert Netz nach Akkustand und Solarleistung.\n// Der Akku hat Vorrang: Tagsüber lädt die Sonne ihn zuerst voll.\n// Alle Werte hier oben anpassen, dann \"Übernahme (Deploy)\" klicken.\nconst K = {\n    laden:  { watt: 0 },                      // Tag, Akku nicht voll: alles in den Akku\n    sonne:  { ab: 800, bis: 600, watt: 300 }, // Solarleistung in W, Mittel über 5 Minuten: Rest lädt weiter\n    voll:   { ab: 95, bis: 90, watt: 600 },   // Akkustand in %: Stufe beginnt ab, endet unter\n    nacht:  { unter: 10, ende: 30,            // Solarleistung in W\n              // Abgabe nach Akkustand in %, von oben nach unten\n              stufen: [{ ab: 70, watt: 400 }, { ab: 45, watt: 300 }, { ab: 0, watt: 200 }],\n              hysterese: 3 },\n    obergrenze: 600,     // mehr wird nie geschrieben\n    haltezeitMin: 5,     // so lange bleibt eine Stufe mindestens stehen\n    datenMaxAlterMin: 5, // ältere Messwerte gelten als fehlend\n    ersatzWatt: 200      // Abgabe ohne gültige Messwerte oder bei ausgeschalteter Regelung\n};\n\nconst jetzt = Date.now();\nif (msg.topic === 'ein' || msg.topic === 'aus') {\n    flow.set('st_aktiv', msg.topic === 'ein');\n    flow.set('st_seit', 0);\n}\nconst aktiv = flow.get('st_aktiv') !== false;\nconst soc = flow.get('st_soc'), pv = flow.get('st_pv');\nconst frisch = v => v && typeof v.w === 'number' && jetzt - v.t < K.datenMaxAlterMin * 60000;\n\n// Solarleistung glätten: Mittel der letzten fünf Minutenwerte (nur aus dem Minutentakt)\nlet reihe = flow.get('st_pvReihe') || [];\nif (frisch(pv) && msg.topic !== 'hand') { reihe.push(pv.w); }\nreihe = reihe.slice(-5);\nflow.set('st_pvReihe', reihe);\nconst pvMittel = reihe.length ? reihe.reduce((a, b) => a + b, 0) / reihe.length : null;\n\nlet stufe = flow.get('st_stufe') || 'laden';\nlet neu = stufe, grund = '';\nif (!aktiv) {\n    neu = 'fest'; grund = 'Regelung aus';\n} else if (!frisch(soc) || pvMittel === null) {\n    neu = 'ersatz'; grund = 'keine Messwerte';\n} else {\n    const warVoll = stufe === 'voll', warSonne = stufe === 'sonne', warNacht = stufe === 'nacht';\n    if (pvMittel < K.nacht.unter || (warNacht && pvMittel < K.nacht.ende)) { neu = 'nacht'; }\n    else if (soc.w >= K.voll.ab || (warVoll && soc.w >= K.voll.bis)) { neu = 'voll'; }\n    else if (pvMittel >= K.sonne.ab || (warSonne && pvMittel >= K.sonne.bis)) { neu = 'sonne'; }\n    else { neu = 'laden'; }\n    grund = 'Akku ' + Math.round(soc.w) + ' %, Solar ' + Math.round(pvMittel) + ' W';\n}\n\n// Haltezeit: Wechsel zwischen den Regelstufen erst nach Ablauf, Aus und Ersatz sofort\nconst seit = flow.get('st_seit') || 0;\nconst sofort = !K[neu] || !K[stufe];\nif (neu !== stufe && !sofort && jetzt - seit < K.haltezeitMin * 60000) { neu = stufe; }\nif (neu !== stufe) { flow.set('st_stufe', neu); flow.set('st_seit', jetzt); }\n\n// Abgabe der Automatik. Nachts richtet sie sich nach dem Akkustand: sinkt er unter eine\n// Schwelle, geht es eine Stufe tiefer, hinauf erst ein paar Prozent darüber.\nlet auto = K[neu] ? K[neu].watt : K.ersatzWatt;\nif (neu === 'nacht') {\n    const n = K.nacht.stufen;\n    let i = stufe === 'nacht' ? flow.get('st_nachtStufe') : undefined;\n    if (i === undefined || !n[i]) { i = 0; }\n    while (i < n.length - 1 && soc.w < n[i].ab) { i++; }\n    while (i > 0 && soc.w >= n[i - 1].ab + K.nacht.hysterese) { i--; }\n    flow.set('st_nachtStufe', i);\n    auto = n[i].watt;\n}\n\n// Vorgabe von Hand: gilt genau bis die Automatik die Stufe wechselt, höchstens 24 Stunden,\n// und nur, solange die Regelung an ist. Laden und Sonne zählen als eine Stufe, sonst\n// beendet schon eine Wolke die Vorgabe.\nconst phase = s => s === 'laden' || s === 'sonne' ? 'tag' : s;\nlet hand = flow.get('st_hand');\nif (hand && (!aktiv || phase(neu) !== phase(hand.stufe) || jetzt - hand.seit > 24 * 3600000)) {\n    flow.set('st_hand', null);\n    hand = null;\n}\n\nconst watt = Math.min(K.obergrenze, hand ? hand.watt : auto);\nnode.status({ fill: neu === 'ersatz' ? 'red' : (neu === 'fest' ? 'grey' : (hand ? 'yellow' : 'green')), shape: 'dot',\n    text: neu + ': ' + watt + ' W' + (hand ? ' von Hand' : '') + ' (' + grund + ')' });\n\n// Für andere Abläufe (KindleDash) sichtbar machen\nglobal.set('abgabe', { stufe: neu, watt: watt, seit: flow.get('st_seit') || jetzt, aktiv: aktiv, zeit: jetzt,\n    hand: hand ? hand.watt : null, handSeit: hand ? hand.seit : null });\n\n// Nur schreiben, wenn sich der Sollwert ändert. Das schont den Speicher des GX.\nconst soll = 0 - watt; // nicht -watt, das ergäbe bei 0 W eine negative Null\nif (flow.get('st_geschrieben') === soll) { return null; }\nflow.set('st_geschrieben', soll);\nmsg.payload = soll;\nreturn msg;\n",
-  "outputs": 1,
+  "func": "// Gestufte Abgabe: wählt den Sollwert Netz nach Akkustand und Solarleistung.\n// Sommer: Der Akku hat Vorrang, tagsüber lädt die Sonne ihn zuerst voll.\n// Winter: Der Akku bleibt an der Untergrenze, die Sonne wird durchgeleitet.\n// Alle Werte hier oben anpassen, dann \"Übernahme (Deploy)\" klicken.\nconst K = {\n    laden:  { watt: 0 },                      // Sommer, Tag, Akku nicht voll: alles in den Akku\n    sonne:  { ab: 800, bis: 600, watt: 300 }, // Sommer: Solarleistung in W, Mittel über 5 Minuten: Rest lädt weiter\n    voll:   { ab: 95, bis: 90, watt: 600 },   // Sommer: Akkustand in %: Stufe beginnt ab, endet unter\n    nacht:  { unter: 10, ende: 30,            // Sommer: Solarleistung in W\n              // Abgabe nach Akkustand in %, von oben nach unten\n              stufen: [{ ab: 70, watt: 400 }, { ab: 45, watt: 300 }, { ab: 0, watt: 200 }],\n              hysterese: 3 },\n    winter: { wirkungsgrad: 0.9, eigenbedarf: 15, // Abgabe = Solar x Wirkungsgrad - Eigenbedarf\n              raster: 50, totband: 35,            // in 50-W-Schritten, kleine Schwankungen bleiben ohne Wirkung\n              zielUeber: 2,                       // Ziel-Akkustand = Mindestladung + 2 %\n              abbauAb: 3, abbauWatt: 200,         // mehr als 3 % über dem Ziel: mindestens 200 W, bis das Ziel erreicht ist\n              mindestladung: 20 },                // gilt, solange die Mindestladung des GX nicht gelesen ist\n    winterMonate: [11, 12, 1, 2], // Vorgabe, solange noch nie von Hand gewählt wurde\n    obergrenze: 600,     // mehr wird nie geschrieben\n    haltezeitMin: 5,     // so lange bleibt eine Stufe mindestens stehen\n    datenMaxAlterMin: 5, // ältere Messwerte gelten als fehlend\n    ersatzWatt: 200      // Abgabe ohne gültige Messwerte oder bei ausgeschalteter Regelung\n};\nconst REGELSTUFEN = ['laden', 'sonne', 'voll', 'nacht', 'durchleiten'];\n\nconst jetzt = Date.now();\nif (msg.topic === 'ein' || msg.topic === 'aus') {\n    flow.set('st_aktiv', msg.topic === 'ein');\n    flow.set('st_seit', 0);\n}\nconst aktiv = flow.get('st_aktiv') !== false;\nconst soc = flow.get('st_soc'), pv = flow.get('st_pv');\nconst frisch = v => v && typeof v.w === 'number' && jetzt - v.t < K.datenMaxAlterMin * 60000;\n\n// Betriebsart: Sommer oder Winter, von Hand gewählt. Ohne Wahl gilt der Monat.\nlet saison = flow.get('st_saison');\nlet speichern = null, saisonWechsel = false;\nif (saison !== 'sommer' && saison !== 'winter') {\n    saison = K.winterMonate.indexOf(new Date(jetzt).getMonth() + 1) >= 0 ? 'winter' : 'sommer';\n}\nif ((msg.topic === 'sommer' || msg.topic === 'winter')) {\n    saisonWechsel = msg.topic !== saison;\n    saison = msg.topic;\n    flow.set('st_saison', saison);\n    speichern = { payload: JSON.stringify({ saison: saison }) };\n}\n\n// Akku voll halten: ESS-Zustand 9 lädt aus dem Netz und hält voll, 10 ist der Normalbetrieb.\n// Was gilt, sagt der Zustand am GX. Kurz nach dem Schalten gilt der Wunsch, bis der GX ihn meldet.\nconst ess = flow.get('st_ess');\nconst essVoll = ess && ess.w === 9;\nlet wunsch = flow.get('st_vhWunsch'), essSoll = null;\nif (msg.topic === 'vollhalten-ein') { wunsch = { an: true, t: jetzt }; essSoll = 9; }\nif (msg.topic === 'vollhalten-aus' || (msg.topic === 'sommer' && (essVoll || (wunsch && wunsch.an)))) {\n    wunsch = { an: false, t: jetzt }; essSoll = 10;\n}\nif (essSoll !== null) { flow.set('st_vhWunsch', wunsch); }\nconst vollhalten = wunsch && jetzt - wunsch.t < 120000 ? wunsch.an : !!essVoll;\n\n// Solarleistung glätten: Mittel der letzten fünf Minutenwerte (nur aus dem Minutentakt)\nlet reihe = flow.get('st_pvReihe') || [];\nif (frisch(pv) && msg.topic === 'takt') { reihe.push(pv.w); }\nreihe = reihe.slice(-5);\nflow.set('st_pvReihe', reihe);\nconst pvMittel = reihe.length ? reihe.reduce((a, b) => a + b, 0) / reihe.length : null;\n\nlet stufe = flow.get('st_stufe') || 'laden';\nlet neu = stufe, grund = '';\nif (!aktiv) {\n    neu = 'fest'; grund = 'Regelung aus';\n} else if (vollhalten) {\n    neu = frisch(soc) && soc.w >= 99 ? 'vollhalten' : 'netzladen';\n    grund = 'Akku voll halten' + (frisch(soc) ? ', Akku ' + Math.round(soc.w) + ' %' : '');\n} else if (!frisch(soc) || pvMittel === null) {\n    neu = 'ersatz'; grund = 'keine Messwerte';\n} else {\n    const warVoll = stufe === 'voll', warSonne = stufe === 'sonne', warNacht = stufe === 'nacht';\n    if (saison === 'winter') { neu = 'durchleiten'; }\n    else if (pvMittel < K.nacht.unter || (warNacht && pvMittel < K.nacht.ende)) { neu = 'nacht'; }\n    else if (soc.w >= K.voll.ab || (warVoll && soc.w >= K.voll.bis)) { neu = 'voll'; }\n    else if (pvMittel >= K.sonne.ab || (warSonne && pvMittel >= K.sonne.bis)) { neu = 'sonne'; }\n    else { neu = 'laden'; }\n    grund = 'Akku ' + Math.round(soc.w) + ' %, Solar ' + Math.round(pvMittel) + ' W';\n}\n\n// Haltezeit: Wechsel zwischen den Regelstufen erst nach Ablauf. Aus, Ersatz, Vollhalten\n// und ein Wechsel der Betriebsart wirken sofort.\nconst seit = flow.get('st_seit') || 0;\nconst sofort = saisonWechsel || REGELSTUFEN.indexOf(neu) < 0 || REGELSTUFEN.indexOf(stufe) < 0;\nif (neu !== stufe && !sofort && jetzt - seit < K.haltezeitMin * 60000) { neu = stufe; }\nif (neu !== stufe) { flow.set('st_stufe', neu); flow.set('st_seit', jetzt); }\n\n// Abgabe der Automatik\nlet auto = K[neu] && typeof K[neu].watt === 'number' ? K[neu].watt : K.ersatzWatt;\nif (neu === 'nacht') {\n    // Nachts nach dem Akkustand: sinkt er unter eine Schwelle, geht es eine Stufe tiefer,\n    // hinauf erst ein paar Prozent darüber.\n    const n = K.nacht.stufen;\n    let i = stufe === 'nacht' ? flow.get('st_nachtStufe') : undefined;\n    if (i === undefined || !n[i]) { i = 0; }\n    while (i < n.length - 1 && soc.w < n[i].ab) { i++; }\n    while (i > 0 && soc.w >= n[i - 1].ab + K.nacht.hysterese) { i--; }\n    flow.set('st_nachtStufe', i);\n    auto = n[i].watt;\n}\nif (neu === 'durchleiten') {\n    // Die Abgabe folgt der Solarleistung. Was über der Obergrenze liegt, lädt von selbst den Akku.\n    const W = K.winter;\n    const roh = Math.max(0, Math.min(K.obergrenze, pvMittel * W.wirkungsgrad - W.eigenbedarf));\n    let dl = stufe === 'durchleiten' ? flow.get('st_dlWatt') : undefined;\n    if (typeof dl !== 'number' || Math.abs(roh - dl) >= W.totband) { dl = Math.round(roh / W.raster) * W.raster; }\n    flow.set('st_dlWatt', dl);\n    // Liegt der Akku über dem Ziel, wird er mit einer Mindestabgabe wieder dorthin entladen.\n    const min = flow.get('st_minSoc');\n    const ziel = (min && typeof min.w === 'number' ? min.w : W.mindestladung) + W.zielUeber;\n    let abbau = flow.get('st_abbau') === true;\n    if (soc.w > ziel + W.abbauAb) { abbau = true; } else if (soc.w <= ziel) { abbau = false; }\n    flow.set('st_abbau', abbau);\n    auto = abbau ? Math.max(dl, W.abbauWatt) : dl;\n    grund += abbau ? ', Akku über Ziel ' + ziel + ' %' : '';\n}\nif (neu === 'netzladen' || neu === 'vollhalten') { auto = 0; }\n\n// Vorgabe von Hand: gilt genau bis die Automatik die Stufe wechselt, höchstens 24 Stunden,\n// und nur, solange die Regelung an ist. Laden und Sonne zählen als eine Stufe, sonst\n// beendet schon eine Wolke die Vorgabe.\nconst phase = s => s === 'laden' || s === 'sonne' ? 'tag' : s;\nlet hand = flow.get('st_hand');\nif (hand && (!aktiv || vollhalten || phase(neu) !== phase(hand.stufe) || jetzt - hand.seit > 24 * 3600000)) {\n    flow.set('st_hand', null);\n    hand = null;\n}\n\nconst watt = Math.min(K.obergrenze, hand ? hand.watt : auto);\nnode.status({ fill: neu === 'ersatz' ? 'red' : (neu === 'fest' ? 'grey' : (hand ? 'yellow' : (vollhalten ? 'blue' : 'green'))), shape: 'dot',\n    text: saison + ', ' + neu + ': ' + watt + ' W' + (hand ? ' von Hand' : '') + ' (' + grund + ')' });\n\n// Für andere Abläufe (KindleDash) sichtbar machen\nglobal.set('abgabe', { stufe: neu, watt: watt, seit: flow.get('st_seit') || jetzt, aktiv: aktiv, zeit: jetzt,\n    hand: hand ? hand.watt : null, handSeit: hand ? hand.seit : null, saison: saison, vollhalten: vollhalten });\n\n// Ausgang 1: Sollwert Netz, nur wenn er sich ändert (schont den Speicher des GX) und nicht im Vollhalten,\n// dort gilt er nicht. Ausgang 2: ESS-Zustand. Ausgang 3: Betriebsart in die Datei.\nlet schreiben = null;\nconst soll = 0 - watt; // nicht -watt, das ergäbe bei 0 W eine negative Null\nif (!vollhalten && flow.get('st_geschrieben') !== soll) {\n    flow.set('st_geschrieben', soll);\n    schreiben = { payload: soll };\n}\nreturn [schreiben, essSoll === null ? null : { payload: essSoll }, speichern];\n",
+  "outputs": 3,
   "noerr": 0,
   "initialize": "flow.set('st_geschrieben', undefined);",
   "finalize": "",
@@ -179,6 +179,12 @@
    [
     "stschreiben",
     "stdebug"
+   ],
+   [
+    "stess"
+   ],
+   [
+    "stdatei"
    ]
   ]
  },
@@ -267,5 +273,350 @@
   "x": 680,
   "y": 420,
   "wires": []
+ },
+ {
+  "id": "stsommer",
+  "type": "inject",
+  "z": "st0000000000tab",
+  "name": "Betrieb SOMMER",
+  "props": [
+   {
+    "p": "topic",
+    "vt": "str"
+   }
+  ],
+  "repeat": "",
+  "crontab": "",
+  "once": false,
+  "onceDelay": "30",
+  "topic": "sommer",
+  "x": 220,
+  "y": 500,
+  "wires": [
+   [
+    "stregel"
+   ]
+  ]
+ },
+ {
+  "id": "stwinter",
+  "type": "inject",
+  "z": "st0000000000tab",
+  "name": "Betrieb WINTER",
+  "props": [
+   {
+    "p": "topic",
+    "vt": "str"
+   }
+  ],
+  "repeat": "",
+  "crontab": "",
+  "once": false,
+  "onceDelay": "30",
+  "topic": "winter",
+  "x": 220,
+  "y": 560,
+  "wires": [
+   [
+    "stregel"
+   ]
+  ]
+ },
+ {
+  "id": "stvhein",
+  "type": "inject",
+  "z": "st0000000000tab",
+  "name": "Akku voll halten EIN",
+  "props": [
+   {
+    "p": "topic",
+    "vt": "str"
+   }
+  ],
+  "repeat": "",
+  "crontab": "",
+  "once": false,
+  "onceDelay": "30",
+  "topic": "vollhalten-ein",
+  "x": 220,
+  "y": 620,
+  "wires": [
+   [
+    "stregel"
+   ]
+  ]
+ },
+ {
+  "id": "stvhaus",
+  "type": "inject",
+  "z": "st0000000000tab",
+  "name": "Akku voll halten AUS",
+  "props": [
+   {
+    "p": "topic",
+    "vt": "str"
+   }
+  ],
+  "repeat": "",
+  "crontab": "",
+  "once": false,
+  "onceDelay": "30",
+  "topic": "vollhalten-aus",
+  "x": 220,
+  "y": 680,
+  "wires": [
+   [
+    "stregel"
+   ]
+  ]
+ },
+ {
+  "id": "stess",
+  "type": "victron-output-settings",
+  "z": "st0000000000tab",
+  "service": "com.victronenergy.settings",
+  "path": "/Settings/CGwacs/BatteryLife/State",
+  "serviceObj": {
+   "service": "com.victronenergy.settings",
+   "name": "Venus settings"
+  },
+  "pathObj": {
+   "path": "/Settings/CGwacs/BatteryLife/State",
+   "type": "enum",
+   "name": "ESS BatteryLife state"
+  },
+  "name": "ESS-Zustand schreiben",
+  "onlyChanges": false,
+  "x": 820,
+  "y": 380,
+  "wires": []
+ },
+ {
+  "id": "stdatei",
+  "type": "file",
+  "z": "st0000000000tab",
+  "name": "Betriebsart merken",
+  "filename": "/data/home/nodered/.node-red/kindledash-betrieb.json",
+  "filenameType": "str",
+  "appendNewline": false,
+  "createDir": false,
+  "overwriteFile": "true",
+  "encoding": "utf8",
+  "x": 820,
+  "y": 440,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "ststart",
+  "type": "inject",
+  "z": "st0000000000tab",
+  "name": "beim Start",
+  "props": [
+   {
+    "p": "payload"
+   }
+  ],
+  "repeat": "",
+  "crontab": "",
+  "once": true,
+  "onceDelay": "5",
+  "topic": "",
+  "payload": "",
+  "payloadType": "date",
+  "x": 220,
+  "y": 760,
+  "wires": [
+   [
+    "stlesen"
+   ]
+  ]
+ },
+ {
+  "id": "stlesen",
+  "type": "file in",
+  "z": "st0000000000tab",
+  "name": "Betriebsart lesen",
+  "filename": "/data/home/nodered/.node-red/kindledash-betrieb.json",
+  "filenameType": "str",
+  "format": "utf8",
+  "chunk": false,
+  "sendError": false,
+  "encoding": "utf8",
+  "allProps": false,
+  "x": 440,
+  "y": 760,
+  "wires": [
+   [
+    "stladen"
+   ]
+  ]
+ },
+ {
+  "id": "stladen",
+  "type": "function",
+  "z": "st0000000000tab",
+  "name": "Betriebsart übernehmen",
+  "func": "// Beim Start: zuletzt gewählte Betriebsart aus der Datei holen\ntry {\n    const b = JSON.parse(msg.payload);\n    if (b.saison === 'sommer' || b.saison === 'winter') { flow.set('st_saison', b.saison); }\n} catch (e) { /* ohne Datei gilt der Monat */ }\nreturn null;\n",
+  "outputs": 1,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 700,
+  "y": 760,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "stfang",
+  "type": "catch",
+  "z": "st0000000000tab",
+  "name": "Datei fehlt noch",
+  "scope": [
+   "stlesen"
+  ],
+  "uncaught": false,
+  "x": 440,
+  "y": 820,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "stbetriebin",
+  "type": "http in",
+  "z": "st0000000000tab",
+  "name": "GET /kindledash/betrieb",
+  "url": "/kindledash/betrieb",
+  "method": "get",
+  "upload": false,
+  "swaggerDoc": "",
+  "x": 220,
+  "y": 900,
+  "wires": [
+   [
+    "stbetrieb"
+   ]
+  ]
+ },
+ {
+  "id": "stbetrieb",
+  "type": "function",
+  "z": "st0000000000tab",
+  "name": "Betrieb setzen",
+  "func": "// Betriebsart vom Kindle: ?saison=winter|sommer, ?vollhalten=1|0. Gewählt wird in 'Stufe wählen'.\nconst q = msg.req.query || {};\nconst antwort = { ok: false }, weiter = [];\nif (q.saison === 'winter' || q.saison === 'sommer') { weiter.push({ topic: q.saison }); antwort.saison = q.saison; }\nif (q.vollhalten === '1' || q.vollhalten === '0') {\n    weiter.push({ topic: q.vollhalten === '1' ? 'vollhalten-ein' : 'vollhalten-aus' });\n    antwort.vollhalten = q.vollhalten === '1';\n}\nantwort.ok = weiter.length > 0;\nif (!antwort.ok) { antwort.fehler = 'saison oder vollhalten fehlt'; }\nmsg.payload = antwort;\nmsg.statusCode = antwort.ok ? 200 : 400;\nmsg.headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };\nreturn [msg, weiter];\n",
+  "outputs": 2,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 460,
+  "y": 900,
+  "wires": [
+   [
+    "stbetriebout"
+   ],
+   [
+    "stregel"
+   ]
+  ]
+ },
+ {
+  "id": "stbetriebout",
+  "type": "http response",
+  "z": "st0000000000tab",
+  "name": "",
+  "statusCode": "",
+  "headers": {},
+  "x": 680,
+  "y": 900,
+  "wires": []
+ },
+ {
+  "id": "ste0ein",
+  "type": "victron-input-settings",
+  "z": "st0000000000tab",
+  "service": "com.victronenergy.settings/0",
+  "path": "/Settings/CGwacs/BatteryLife/MinimumSocLimit",
+  "serviceObj": {
+   "service": "com.victronenergy.settings/0",
+   "name": "Venus settings"
+  },
+  "pathObj": {
+   "path": "/Settings/CGwacs/BatteryLife/MinimumSocLimit",
+   "type": "float",
+   "name": "ESS Minimum SoC (unless grid fails) (%)"
+  },
+  "name": "",
+  "onlyChanges": false,
+  "x": 1120,
+  "y": 60,
+  "wires": [
+   [
+    "ste0fn"
+   ]
+  ]
+ },
+ {
+  "id": "ste0fn",
+  "type": "function",
+  "z": "st0000000000tab",
+  "name": "merken minSoc",
+  "func": "flow.set('st_minSoc', { w: msg.payload, t: Date.now() });\nreturn null;",
+  "outputs": 1,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 1420,
+  "y": 60,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "ste1ein",
+  "type": "victron-input-settings",
+  "z": "st0000000000tab",
+  "service": "com.victronenergy.settings/0",
+  "path": "/Settings/CGwacs/BatteryLife/State",
+  "serviceObj": {
+   "service": "com.victronenergy.settings/0",
+   "name": "Venus settings"
+  },
+  "pathObj": {
+   "path": "/Settings/CGwacs/BatteryLife/State",
+   "type": "enum",
+   "name": "ESS BatteryLife state"
+  },
+  "name": "",
+  "onlyChanges": false,
+  "x": 1120,
+  "y": 120,
+  "wires": [
+   [
+    "ste1fn"
+   ]
+  ]
+ },
+ {
+  "id": "ste1fn",
+  "type": "function",
+  "z": "st0000000000tab",
+  "name": "merken ess",
+  "func": "flow.set('st_ess', { w: msg.payload, t: Date.now() });\nreturn null;",
+  "outputs": 1,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 1420,
+  "y": 120,
+  "wires": [
+   []
+  ]
  }
 ]

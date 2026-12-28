@@ -51,7 +51,8 @@ schreiben() {
 # Zugriffszeit neuer als die Änderungszeit (relatime auf /var), und das erkennt die
 # Schleife hier jede Sekunde.
 BEFEHLE="pruefen aktualisieren auffrischen licht-aus licht-an
-    abgabe-auto abgabe-0 abgabe-100 abgabe-200 abgabe-300 abgabe-400 abgabe-500 abgabe-600"
+    abgabe-auto abgabe-0 abgabe-100 abgabe-200 abgabe-300 abgabe-400 abgabe-500 abgabe-600
+    betrieb-sommer betrieb-winter betrieb-voll vollhalten-aus"
 
 gx_adresse() {
     if [ -s $GX_FEST ]; then cat $GX_FEST; elif [ -s $GX_GEFUNDEN ]; then cat $GX_GEFUNDEN; fi
@@ -65,6 +66,23 @@ abgabe_vorgeben() {
     case "$1" in auto) q="auto=1" ;; *) q="watt=$1" ;; esac
     a=$(curl -k -s -m 8 "https://$gx:1881/kindledash/abgabe?$q")
     log "Abgabe $1: $a"
+    sleep 1
+    w=$(holen "$gx") && schreiben true "$gx" "$w"
+}
+
+# Betriebsart der Gestuften Abgabe (ab Version 4): Sommer, Winter, Winter mit Akku voll halten
+betrieb_setzen() {
+    gx=$(gx_adresse)
+    [ -n "$gx" ] || { log "Betrieb $1: kein GX bekannt"; return; }
+    case "$1" in
+        sommer) q="saison=sommer" ;;
+        winter) q="saison=winter" ;;
+        voll) q="saison=winter&vollhalten=1" ;;
+        aus) q="vollhalten=0" ;;
+        *) return ;;
+    esac
+    a=$(curl -k -s -m 8 "https://$gx:1881/kindledash/betrieb?$q")
+    log "Betrieb $1: $a"
     sleep 1
     w=$(holen "$gx") && schreiben true "$gx" "$w"
 }
@@ -107,6 +125,8 @@ befehle_starten() {
                         licht-aus) licht aus ;;
                         licht-an) licht an ;;
                         abgabe-*) abgabe_vorgeben "${b#abgabe-}" ;;
+                        betrieb-*) betrieb_setzen "${b#betrieb-}" ;;
+                        vollhalten-aus) betrieb_setzen aus ;;
                         pruefen|aktualisieren)
                             # kein zweites Update, solange eins läuft
                             case "$(cat $TMP/update-status.txt 2>/dev/null)" in laeuft*) continue ;; esac

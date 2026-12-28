@@ -26,7 +26,7 @@ import json
 import sys
 
 TAB = "kd0000000000tab"
-VERSION = 3
+VERSION = 4
 
 # Schlüssel, D-Bus-Dienst, Pfad, Typ, Anzeigename, Knotentyp
 EINGAENGE = [
@@ -102,6 +102,8 @@ ANTWORT = (
     "    out.stufe = a.stufe; out.stufeW = a.watt; out.stufeSeit = a.seit; out.regelung = a.aktiv;\n"
     "    // Vorgabe von Hand, ab Gestufte Abgabe Version 2, sonst null\n"
     "    out.hand = a.hand === undefined ? null : a.hand; out.handSeit = a.handSeit || null;\n"
+    "    // Betriebsart und Akku voll halten, ab Gestufte Abgabe Version 4, sonst null\n"
+    "    out.saison = a.saison || null; out.vollhalten = a.vollhalten === undefined ? null : a.vollhalten === true;\n"
     "}\n"
     "out.verlauf = flow.get('kd_verlauf') || [];\n"
     "msg.payload = out;\n"
